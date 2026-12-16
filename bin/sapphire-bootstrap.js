@@ -9,11 +9,6 @@ const START_MARKER = '# @sapphire-sh/utils:start';
 const END_MARKER = '# @sapphire-sh/utils:end';
 
 const selfPackageName = '@sapphire-sh/utils';
-const selfSkipped = new Set([
-	join('.github', 'workflows', 'node-shared-config-update.yml'),
-	join('.github', 'workflows', 'node-utils-update.yml'),
-	join('.github', 'workflows', 'node-verify.yml'),
-]);
 const obsoleteFiles = new Set([
 	join('.github', 'workflows', 'utils-update.yml'),
 	join('.github', 'workflows', 'npm-audit-fix.yml'),
@@ -28,24 +23,26 @@ const pushBlockPattern = /^on:\n(?:[ \t].*\n|\n)*? {2}push:\n((?: {4}.*\n|\n)*)/
 const branchesListPattern = /^ {2}push:\n {4}branches:\n(?: {6}- .*\n)*/m;
 const entryKeys = new Set(['push', 'with']);
 const pushKeys = new Set(['paths', 'paths-ignore']);
-const requiredFiles = new Map([[join(workflowsDir, 'docker-publish.yml'), 'Dockerfile']]);
-const entryRequiredFiles = new Set([
-	join(workflowsDir, 'desktop-publish.yml'),
-	join(workflowsDir, 'userscript-publish.yml'),
-]);
-const dependencyRequiredFiles = new Map([[join(workflowsDir, 'node-ui-update.yml'), '@sapphire-sh/ui']]);
-const entryExcludedFiles = new Map([[join(workflowsDir, 'node-verify.yml'), ['userscript-publish']]]);
-const assetsRequiredEntries = new Set(['desktop-publish', 'userscript-publish']);
-const fileExcludedFiles = new Map([[join(workflowsDir, 'node-verify.yml'), join(workflowsDir, 'npm-publish.yml')]]);
-const pullRequestWorkflows = new Set([
-	'node-shared-config-update',
-	'node-utils-update',
-	'node-audit-fix',
-	'node-ui-update',
-]);
-const codeOwnerWithKeys = new Map([
-	['dependabot-review-request', 'reviewers'],
-	...[...pullRequestWorkflows].map((name) => [name, 'assignee']),
+const npmPublishPath = join(workflowsDir, 'npm-publish.yml');
+
+// Keyed by template name. A template without an entry is written to every project as it is.
+// - skippedInSelf: not written to @sapphire-sh/utils itself
+// - requiredFile, requiredDependency, requiresEntry: written only when the project has it
+// - excludedByFile, excludedByEntry: not written when the project has it
+// - requiresAssets: its entry in sapphire-workflows.json has to set with.assets
+// - codeOwnerWithKey: the with: key that takes the CODEOWNERS users
+// - watchedWorkflows: workflow names added to its workflows: list, by the file that has to exist
+const workflowRules = new Map([
+	['dependabot-review-request', { codeOwnerWithKey: 'reviewers' }],
+	['desktop-publish', { requiresEntry: true, requiresAssets: true }],
+	['docker-publish', { requiredFile: 'Dockerfile' }],
+	['node-audit-fix', { codeOwnerWithKey: 'assignee' }],
+	['node-shared-config-update', { skippedInSelf: true, codeOwnerWithKey: 'assignee' }],
+	['node-ui-update', { requiredDependency: '@sapphire-sh/ui', codeOwnerWithKey: 'assignee' }],
+	['node-utils-update', { skippedInSelf: true, codeOwnerWithKey: 'assignee' }],
+	['node-verify', { skippedInSelf: true, excludedByFile: npmPublishPath, excludedByEntry: 'userscript-publish' }],
+	['userscript-publish', { requiresEntry: true, requiresAssets: true }],
+	['workflow-startup-failure-notify', { watchedWorkflows: [[npmPublishPath, 'npm-publish']] }],
 ]);
 
 const sectioned = new Set(['.gitignore', '.prettierignore']);
@@ -269,23 +266,21 @@ const writeWorkflow = (outputName, template) => {
 	const values = workflowValues[name];
 	let content = values === undefined ? template : applyWorkflowValues(outputName, template, values);
 
-	const codeOwnerWithKey = codeOwnerWithKeys.get(name);
+	const { codeOwnerWithKey, watchedWorkflows = [] } = workflowRules.get(name) ?? {};
 
 	if (codeOwnerWithKey !== undefined && codeOwnerUsers.length > 0) {
 		content = appendWithLines(content, [[codeOwnerWithKey, codeOwnerUsers.join(' ')]]);
 	}
 
-	if (
-		name === 'workflow-startup-failure-notify' &&
-		isSelf === false &&
-		existsSync(join(cwd, workflowsDir, 'npm-publish.yml'))
-	) {
-		content = replaceOrFail(
-			content,
-			'    types:\n',
-			'      - npm-publish\n    types:\n',
-			`${outputName} template has no types: line to add npm-publish before`,
-		);
+	for (const [watchedPath, watchedName] of watchedWorkflows) {
+		if (existsSync(join(cwd, watchedPath))) {
+			content = replaceOrFail(
+				content,
+				'    types:\n',
+				`      - ${watchedName}\n    types:\n`,
+				`${outputName} template has no types: line to add ${watchedName} before`,
+			);
+		}
 	}
 
 	warnUnlistedCallerValues(outputName, content, values !== undefined);
@@ -382,24 +377,16 @@ const selfManifestPath = join(fileURLToPath(import.meta.url), '..', '..', 'packa
 const prettierConfigNames = ['prettier.config.js', 'prettier.config.mjs', 'prettier.config.cjs', 'prettier.config.ts'];
 const prettierPackageNames = ['prettier', 'prettier-plugin-organize-imports'];
 
-const writePrettierDependencies = () => {
-	const filepath = join(cwd, 'package.json');
-
-	if (existsSync(filepath) === false) {
-		return;
-	}
-
+const addPrettierDependencies = (manifest) => {
 	const usesSharedConfig = prettierConfigNames.some((name) => {
 		const configPath = join(cwd, name);
 		return existsSync(configPath) && readFileSync(configPath, 'utf-8').includes('@sapphire-sh/utils/prettier');
 	});
 
 	if (usesSharedConfig === false) {
-		return;
+		return manifest;
 	}
 
-	const existing = readFileSync(filepath, 'utf-8');
-	const manifest = JSON.parse(existing);
 	const missingNames = prettierPackageNames.filter(
 		(name) =>
 			Object.hasOwn(manifest.dependencies ?? {}, name) === false &&
@@ -407,7 +394,7 @@ const writePrettierDependencies = () => {
 	);
 
 	if (missingNames.length === 0) {
-		return;
+		return manifest;
 	}
 
 	const { devDependencies: selfDevDependencies } = JSON.parse(readFileSync(selfManifestPath, 'utf-8'));
@@ -417,33 +404,28 @@ const writePrettierDependencies = () => {
 		devDependencies[name] = selfDevDependencies[name];
 	}
 
-	manifest.devDependencies = Object.fromEntries(
-		Object.keys(devDependencies)
-			.toSorted(compareStrings)
-			.map((name) => [name, devDependencies[name]]),
-	);
-	const indent = /^[ \t]+/m.exec(existing)?.[0] ?? '\t';
-	writeFileSync(filepath, `${JSON.stringify(manifest, null, indent)}\n`);
-	console.log('wrote package.json');
+	return {
+		...manifest,
+		devDependencies: Object.fromEntries(
+			Object.keys(devDependencies)
+				.toSorted(compareStrings)
+				.map((name) => [name, devDependencies[name]]),
+		),
+	};
 };
 
 const eslintOverridePluginNames = ['eslint-plugin-import', 'eslint-plugin-jsx-a11y', 'eslint-plugin-react'];
 
-const writeEslintOverrides = () => {
-	const filepath = join(cwd, 'package.json');
-
-	if (existsSync(filepath) === false || hasDependency('eslint-config-next') === false) {
-		return;
+const addEslintOverrides = (manifest) => {
+	if (hasDependency('eslint-config-next') === false) {
+		return manifest;
 	}
-
-	const existing = readFileSync(filepath, 'utf-8');
-	const manifest = JSON.parse(existing);
 
 	if (
 		Object.hasOwn(manifest.dependencies ?? {}, 'eslint') === false &&
 		Object.hasOwn(manifest.devDependencies ?? {}, 'eslint') === false
 	) {
-		return;
+		return manifest;
 	}
 
 	const missingNames = eslintOverridePluginNames.filter(
@@ -451,7 +433,7 @@ const writeEslintOverrides = () => {
 	);
 
 	if (missingNames.length === 0) {
-		return;
+		return manifest;
 	}
 
 	const overrides = { ...manifest.overrides };
@@ -460,9 +442,26 @@ const writeEslintOverrides = () => {
 		overrides[name] = { eslint: '$eslint' };
 	}
 
-	manifest.overrides = overrides;
+	return { ...manifest, overrides };
+};
+
+const updateManifest = () => {
+	const filepath = join(cwd, 'package.json');
+
+	if (existsSync(filepath) === false) {
+		return;
+	}
+
+	const existing = readFileSync(filepath, 'utf-8');
+	const manifest = JSON.parse(existing);
+	const updated = addEslintOverrides(addPrettierDependencies(manifest));
+
+	if (updated === manifest) {
+		return;
+	}
+
 	const indent = /^[ \t]+/m.exec(existing)?.[0] ?? '\t';
-	writeFileSync(filepath, `${JSON.stringify(manifest, null, indent)}\n`);
+	writeFileSync(filepath, `${JSON.stringify(updated, null, indent)}\n`);
 	console.log('wrote package.json');
 };
 
@@ -509,7 +508,7 @@ for (const [name, values] of Object.entries(workflowValues)) {
 		}
 	}
 
-	const codeOwnerWithKey = codeOwnerWithKeys.get(name);
+	const { codeOwnerWithKey, requiresAssets } = workflowRules.get(name) ?? {};
 
 	if (
 		codeOwnerWithKey !== undefined &&
@@ -519,7 +518,7 @@ for (const [name, values] of Object.entries(workflowValues)) {
 		fail(`${workflowValuesPath} ${name}.with.${codeOwnerWithKey} is already set by ${codeOwnersPath}`);
 	}
 
-	if (assetsRequiredEntries.has(name) && values.with?.assets === undefined) {
+	if (requiresAssets === true && values.with?.assets === undefined) {
 		fail(`${workflowValuesPath} ${name} has no with.assets`);
 	}
 
@@ -551,20 +550,25 @@ for (const [name, values] of Object.entries(workflowValues)) {
 	}
 }
 
-const shouldSkip = (outputName) =>
-	(isSelf && selfSkipped.has(outputName)) ||
-	(requiredFiles.has(outputName) && existsSync(join(cwd, requiredFiles.get(outputName))) === false) ||
-	(entryRequiredFiles.has(outputName) && Object.hasOwn(workflowValues, basename(outputName, '.yml')) === false) ||
-	(dependencyRequiredFiles.has(outputName) && hasDependency(dependencyRequiredFiles.get(outputName)) === false) ||
-	(entryExcludedFiles.has(outputName) &&
-		entryExcludedFiles.get(outputName).some((entryName) => Object.hasOwn(workflowValues, entryName))) ||
-	(fileExcludedFiles.has(outputName) && existsSync(join(cwd, fileExcludedFiles.get(outputName))));
+const shouldSkipWorkflow = (name) => {
+	const { skippedInSelf, requiredFile, requiredDependency, requiresEntry, excludedByFile, excludedByEntry } =
+		workflowRules.get(name) ?? {};
+
+	return (
+		(skippedInSelf === true && isSelf) ||
+		(requiredFile !== undefined && existsSync(join(cwd, requiredFile)) === false) ||
+		(requiredDependency !== undefined && hasDependency(requiredDependency) === false) ||
+		(requiresEntry === true && Object.hasOwn(workflowValues, name) === false) ||
+		(excludedByFile !== undefined && existsSync(join(cwd, excludedByFile))) ||
+		(excludedByEntry !== undefined && Object.hasOwn(workflowValues, excludedByEntry))
+	);
+};
 
 for (const relativePath of collectTemplates(templatesDir, '')) {
 	const outputName = renameMap.get(relativePath) ?? relativePath;
 	const outputPath = join(cwd, outputName);
 
-	if (shouldSkip(outputName)) {
+	if (dirname(outputName) === workflowsDir && shouldSkipWorkflow(basename(outputName, '.yml'))) {
 		console.log(`skipped ${outputName}`);
 		continue;
 	}
@@ -592,5 +596,4 @@ for (const relativePath of obsoleteFiles) {
 	}
 }
 
-writePrettierDependencies();
-writeEslintOverrides();
+updateManifest();

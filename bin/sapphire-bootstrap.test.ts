@@ -1585,7 +1585,7 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('leaves npm-publish out of the startup failure notify workflow in @sapphire-sh/utils itself', () => {
+	it('adds npm-publish to the startup failure notify workflow in @sapphire-sh/utils itself', () => {
 		const project = createProject();
 		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
 		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
@@ -1594,7 +1594,10 @@ describe('sapphire-bootstrap', () => {
 		runBootstrap(project);
 
 		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate,
+			workflowStartupFailureNotifyTemplate.replace(
+				'      - pull-request-rebase\n',
+				'      - pull-request-rebase\n      - npm-publish\n',
+			),
 		);
 	});
 
@@ -1895,6 +1898,39 @@ describe('sapphire-bootstrap', () => {
 
 		expect(output).not.toContain('wrote package.json');
 		expect(readFileSync(join(project, 'package.json'), 'utf-8')).toBe(existing);
+	});
+
+	it('writes package.json once when it adds both devDependencies and overrides', () => {
+		const project = createProject();
+		writeFileSync(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
+		writeFileSync(
+			join(project, 'package.json'),
+			`${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0', 'eslint-config-next': '^16.0.0' } }, null, 2)}\n`,
+		);
+
+		const output = runBootstrap(project);
+
+		expect(output.split('\n').filter((line) => line === 'wrote package.json')).toEqual(['wrote package.json']);
+		expect(readFileSync(join(project, 'package.json'), 'utf-8')).toBe(
+			`${JSON.stringify(
+				{
+					name: 'example',
+					devDependencies: {
+						eslint: '^10.0.0',
+						'eslint-config-next': '^16.0.0',
+						prettier: utilsDevDependencies.prettier,
+						'prettier-plugin-organize-imports': utilsDevDependencies['prettier-plugin-organize-imports'],
+					},
+					overrides: {
+						'eslint-plugin-import': { eslint: '$eslint' },
+						'eslint-plugin-jsx-a11y': { eslint: '$eslint' },
+						'eslint-plugin-react': { eslint: '$eslint' },
+					},
+				},
+				null,
+				2,
+			)}\n`,
+		);
 	});
 
 	it('leaves package.json unchanged when the root package.json does not depend on eslint', () => {
