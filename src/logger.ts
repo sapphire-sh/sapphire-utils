@@ -1,4 +1,5 @@
 import { readEnv } from './env.js';
+import { mapErrorChain } from './error.js';
 
 export enum LogLevel {
 	DEBUG = 1,
@@ -32,25 +33,18 @@ interface SerializedError {
 
 const SERIALIZED_ERROR_KEYS = new Set(['error', 'name', 'stack', 'cause']);
 
-const serializeCause = (cause: unknown, path: readonly Error[]): unknown => {
-	if (!(cause instanceof Error)) {
-		return cause;
-	}
-	return path.includes(cause) ? '[circular]' : serializeError(cause, path);
-};
-
-const serializeError = (error: Error, ancestors: readonly Error[] = []): SerializedError => ({
+const toLogFields = (error: Error, cause: unknown): SerializedError => ({
 	error: error.message,
 	name: error.name,
 	stack: error.stack,
-	cause: serializeCause(error.cause, [...ancestors, error]),
+	cause,
 	...Object.fromEntries(Object.entries(error).filter(([key]) => !SERIALIZED_ERROR_KEYS.has(key))),
 });
 
 const serializePayload = (payload: unknown): string => {
 	let serialized: string | undefined;
 	try {
-		serialized = stringify(payload instanceof Error ? serializeError(payload) : payload);
+		serialized = stringify(payload instanceof Error ? mapErrorChain(payload, toLogFields) : payload);
 	} catch {
 		serialized = '"[unserializable]"';
 	}
