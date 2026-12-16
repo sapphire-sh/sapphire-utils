@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSerialLimiter } from './serialLimiter';
 import { sleep } from './sleep';
@@ -124,5 +126,22 @@ describe('createSerialLimiter', () => {
 		await vi.advanceTimersByTimeAsync(0);
 
 		await expect(result).resolves.toBe('value');
+	});
+
+	it('releases the last task result once the caller drops it', async () => {
+		vi.useRealTimers();
+		setFlagsFromString('--expose-gc');
+		const collectGarbage: () => void = runInNewContext('gc');
+		const limiter = createSerialLimiter(0);
+		const createResultReference = async () => new WeakRef(await limiter(async () => ({ name: 'result' })));
+
+		const reference = await createResultReference();
+		// A WeakRef keeps its target alive until the job that created it ends.
+		await new Promise((resolve) => setImmediate(resolve));
+		collectGarbage();
+
+		expect(reference.deref()).toBeUndefined();
+		// Using the limiter here keeps it, and the promise it stores, alive through the collection.
+		await expect(limiter(async () => 'next')).resolves.toBe('next');
 	});
 });
