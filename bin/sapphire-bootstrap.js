@@ -129,28 +129,15 @@ const writeOutput = (outputName, content) => {
 	console.log(`wrote ${outputName}`);
 };
 
-const writeCodeOwnersIfAbsent = () => {
-	const filepath = join(cwd, codeOwnersPath);
-
-	if (existsSync(filepath)) {
-		return;
-	}
-
-	const owner = readRepositoryOwner();
-
-	if (owner === null) {
-		return;
-	}
-
-	writeOutput(codeOwnersPath, `* @${owner}\n`);
+const fail = (message) => {
+	console.error(`error: ${message}`);
+	process.exit(1);
 };
 
 const isSelf = readPackageName() === selfPackageName;
 const workflowValues = readWorkflowValues();
-
-writeCodeOwnersIfAbsent();
-
-const codeOwnerUsers = readCodeOwnerUsers();
+const newCodeOwner = existsSync(join(cwd, codeOwnersPath)) ? null : readRepositoryOwner();
+const codeOwnerUsers = newCodeOwner === null ? readCodeOwnerUsers() : [newCodeOwner];
 
 const writeSectioned = (outputName, content) => {
 	const filepath = join(cwd, outputName);
@@ -165,11 +152,6 @@ const writeSectioned = (outputName, content) => {
 	const existing = readFileSync(filepath, 'utf-8');
 	const startIndex = existing.indexOf(START_MARKER);
 	const endIndex = existing.indexOf(END_MARKER);
-
-	if ((startIndex === -1) !== (endIndex === -1)) {
-		console.error(`error: ${outputName} has only one of the ${START_MARKER} and ${END_MARKER} lines`);
-		process.exit(1);
-	}
 
 	if (startIndex !== -1 && endIndex !== -1) {
 		const before = existing.slice(0, startIndex);
@@ -186,8 +168,7 @@ const replaceOrFail = (content, pattern, replacement, message) => {
 	const replaced = content.replace(pattern, replacement);
 
 	if (replaced === content) {
-		console.error(`error: ${message}`);
-		process.exit(1);
+		fail(message);
 	}
 
 	return replaced;
@@ -241,7 +222,7 @@ const applyWorkflowValues = (outputName, template, values) => {
 	return withValues === undefined ? content : appendWithLines(content, Object.entries(withValues));
 };
 
-const warnUnlistedCallerValues = (outputName, content, hasValues) => {
+const warnUnlistedCallerValues = (outputName, content, hasWithValues) => {
 	const filepath = join(cwd, outputName);
 
 	if (existsSync(filepath) === false) {
@@ -252,7 +233,10 @@ const warnUnlistedCallerValues = (outputName, content, hasValues) => {
 	const contentWithLines = new Set(readWithLines(content));
 	const contentPathsIgnoreLines = new Set(readPathsIgnoreLines(content));
 
-	if (hasValues === false && readWithLines(existing).some((line) => contentWithLines.has(line) === false) === true) {
+	if (
+		hasWithValues === false &&
+		readWithLines(existing).some((line) => contentWithLines.has(line) === false) === true
+	) {
 		console.log(`warning: ${outputName} had with: values that are not in ${workflowValuesPath}`);
 	}
 
@@ -283,7 +267,7 @@ const writeWorkflow = (outputName, template) => {
 		}
 	}
 
-	warnUnlistedCallerValues(outputName, content, values !== undefined);
+	warnUnlistedCallerValues(outputName, content, values?.with !== undefined);
 
 	writeOutput(outputName, content);
 };
@@ -481,11 +465,6 @@ const collectTemplates = (directory, prefix) => {
 	return relativePaths;
 };
 
-const fail = (message) => {
-	console.error(`error: ${message}`);
-	process.exit(1);
-};
-
 for (const [name, values] of Object.entries(workflowValues)) {
 	const callerPath = join(workflowsDir, `${name}.yml`);
 
@@ -550,6 +529,31 @@ for (const [name, values] of Object.entries(workflowValues)) {
 	}
 }
 
+for (const outputName of sectioned) {
+	const filepath = join(cwd, outputName);
+
+	if (existsSync(filepath) === false) {
+		continue;
+	}
+
+	const existing = readFileSync(filepath, 'utf-8');
+	const startCount = existing.split(START_MARKER).length - 1;
+	const endCount = existing.split(END_MARKER).length - 1;
+
+	if ((startCount === 0) !== (endCount === 0)) {
+		fail(`${outputName} has only one of the ${START_MARKER} and ${END_MARKER} lines`);
+	}
+
+	if (startCount > 1 || endCount > 1 || existing.indexOf(START_MARKER) > existing.indexOf(END_MARKER)) {
+		fail(`${outputName} has reversed or repeated ${START_MARKER} and ${END_MARKER} lines`);
+	}
+}
+
+// Written only after sapphire-workflows.json has been checked, so a rejected run leaves no file behind.
+if (newCodeOwner !== null) {
+	writeOutput(codeOwnersPath, `* @${newCodeOwner}\n`);
+}
+
 const shouldSkipWorkflow = (name) => {
 	const { skippedInSelf, requiredFile, requiredDependency, requiresEntry, excludedByFile, excludedByEntry } =
 		workflowRules.get(name) ?? {};
@@ -570,6 +574,11 @@ for (const relativePath of collectTemplates(templatesDir, '')) {
 
 	if (dirname(outputName) === workflowsDir && shouldSkipWorkflow(basename(outputName, '.yml'))) {
 		console.log(`skipped ${outputName}`);
+
+		if (existsSync(outputPath)) {
+			console.log(`warning: ${outputName} exists in a project that does not take it`);
+		}
+
 		continue;
 	}
 

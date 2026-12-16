@@ -917,6 +917,39 @@ describe('sapphire-bootstrap', () => {
 		]);
 	});
 
+	it('warns about with: values the JSON file lacks when its entry has only push', () => {
+		const project = createProject();
+		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
+		writeFileSync(
+			join(project, workflowValuesPath),
+			JSON.stringify({ 'docker-publish': { push: { 'paths-ignore': ['.github/**', '**/*.md', '.vscode/**'] } } }),
+		);
+		writeFileSync(join(project, dockerPublishWorkflowPath), `${dockerPublishTemplate}      platforms: 'linux/arm64'\n`);
+
+		const output = runBootstrap(project);
+
+		expect(output.split('\n').filter((line) => line.startsWith('warning: '))).toEqual([
+			`warning: ${dockerPublishWorkflowPath} had with: values that are not in ${workflowValuesPath}`,
+		]);
+	});
+
+	it('warns and keeps the file when a workflow the project does not take already exists', () => {
+		const project = createProject();
+		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
+		writeFileSync(join(project, dockerPublishWorkflowPath), 'name: docker-publish\n');
+
+		const output = runBootstrap(project);
+
+		expect(output).toContain(
+			`skipped ${dockerPublishWorkflowPath}\nwarning: ${dockerPublishWorkflowPath} exists in a project that does not take it\n`,
+		);
+		expect(output.split('\n').filter((line) => line.startsWith('warning: '))).toEqual([
+			`warning: ${dockerPublishWorkflowPath} exists in a project that does not take it`,
+		]);
+		expect(readFileSync(join(project, dockerPublishWorkflowPath), 'utf-8')).toBe('name: docker-publish\n');
+	});
+
 	it('removes an obsolete utils update workflow from the target', () => {
 		const project = createProject();
 		mkdirSync(join(project, dirname(utilsUpdateWorkflowPath)), { recursive: true });
@@ -1262,6 +1295,23 @@ describe('sapphire-bootstrap', () => {
 		expect(result.stderr).toBe(
 			`error: ${workflowValuesPath} node-audit-fix.with.assignee is already set by ${codeOwnersPath}\n`,
 		);
+	});
+
+	it('writes no CODEOWNERS when the workflow configuration is rejected', () => {
+		const project = createProjectWithOrigin('https://github.com/example-user/example-repo.git');
+		mkdirSync(join(project, '.github'), { recursive: true });
+		writeFileSync(
+			join(project, workflowValuesPath),
+			JSON.stringify({ 'node-audit-fix': { with: { assignee: 'example-user' } } }),
+		);
+
+		const result = spawnSync(process.execPath, [scriptPath], { cwd: project, encoding: 'utf-8' });
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toBe(
+			`error: ${workflowValuesPath} node-audit-fix.with.assignee is already set by ${codeOwnersPath}\n`,
+		);
+		expect(readdirSync(join(project, '.github'), { recursive: true })).toEqual(['sapphire-workflows.json']);
 	});
 
 	it('exits with an error when push sets both paths and paths-ignore', () => {
@@ -1676,6 +1726,26 @@ describe('sapphire-bootstrap', () => {
 			'error: .prettierignore has only one of the # @sapphire-sh/utils:start and # @sapphire-sh/utils:end lines\n',
 		);
 		expect(readFileSync(join(project, '.prettierignore'), 'utf-8')).toBe(existing);
+	});
+
+	it.each([
+		['reversed', '# @sapphire-sh/utils:end\nstale\n# @sapphire-sh/utils:start\n\nmigrations/meta\n'],
+		[
+			'repeated',
+			'# @sapphire-sh/utils:start\nstale\n# @sapphire-sh/utils:end\n# @sapphire-sh/utils:start\nstale\n# @sapphire-sh/utils:end\n\nmigrations/meta\n',
+		],
+	])('exits with an error when an existing .prettierignore has %s markers', (_, existing) => {
+		const project = createProject();
+		writeFileSync(join(project, '.prettierignore'), existing);
+
+		const result = spawnSync(process.execPath, [scriptPath], { cwd: project, encoding: 'utf-8' });
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toBe(
+			'error: .prettierignore has reversed or repeated # @sapphire-sh/utils:start and # @sapphire-sh/utils:end lines\n',
+		);
+		expect(readFileSync(join(project, '.prettierignore'), 'utf-8')).toBe(existing);
+		expect(readdirSync(project, { recursive: true })).toEqual(['.prettierignore']);
 	});
 
 	it('exits with an error when the docker-publish template has no push branches list for the push values', () => {
