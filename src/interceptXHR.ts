@@ -5,7 +5,9 @@ interface Registration {
 
 const originalSend = XMLHttpRequest.prototype.send;
 
-const registrations: Registration[] = [];
+// Replaced on every change rather than mutated, so a load keeps iterating the list it started with
+// while a handler adds or removes a registration.
+let registrations: readonly Registration[] = [];
 
 let installed = false;
 
@@ -16,7 +18,7 @@ const handleLoad = function (this: XMLHttpRequest) {
 		return;
 	}
 
-	for (const { pattern, handler } of [...registrations]) {
+	for (const { pattern, handler } of registrations) {
 		const matches =
 			typeof pattern === 'string' ? this.responseURL.includes(pattern) : this.responseURL.search(pattern) !== -1;
 
@@ -42,11 +44,8 @@ export const interceptXHR = (pattern: string | RegExp, handler: (xhr: XMLHttpReq
 	}
 
 	const registration: Registration = { pattern, handler };
-	registrations.push(registration);
+	registrations = [...registrations, registration];
 	return () => {
-		const index = registrations.indexOf(registration);
-		if (index !== -1) {
-			registrations.splice(index, 1);
-		}
+		registrations = registrations.filter((registered) => registered !== registration);
 	};
 };

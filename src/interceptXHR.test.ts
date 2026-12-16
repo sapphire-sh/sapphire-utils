@@ -105,6 +105,19 @@ describe('interceptXHR', () => {
 		expect(following).toHaveBeenCalledTimes(1);
 	});
 
+	it('runs a handler registered by a running handler from the next load', () => {
+		const added = vi.fn();
+		intercept('/api/items', () => {
+			intercept('/api/items', added);
+		});
+
+		new FakeXMLHttpRequest('https://example.test/api/items').send();
+		expect(added).not.toHaveBeenCalled();
+
+		new FakeXMLHttpRequest('https://example.test/api/items').send();
+		expect(added).toHaveBeenCalledTimes(1);
+	});
+
 	it('matches every load when the pattern has the global flag', () => {
 		const handler = vi.fn();
 		intercept(/items/g, handler);
