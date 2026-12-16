@@ -27,6 +27,7 @@ const desktopPublishWorkflowPath = join('.github', 'workflows', 'desktop-publish
 const userscriptPublishWorkflowPath = join('.github', 'workflows', 'userscript-publish.yml');
 const nodeVerifyWorkflowPath = join('.github', 'workflows', 'node-verify.yml');
 const npmPublishWorkflowPath = join('.github', 'workflows', 'npm-publish.yml');
+const cloudflareWorkersPublishWorkflowPath = join('.github', 'workflows', 'cloudflare-workers-publish.yml');
 const dependabotReviewRequestWorkflowPath = join('.github', 'workflows', 'dependabot-review-request.yml');
 const workflowStartupFailureNotifyWorkflowPath = join('.github', 'workflows', 'workflow-startup-failure-notify.yml');
 const pullRequestRebaseWorkflowPath = join('.github', 'workflows', 'pull-request-rebase.yml');
@@ -1530,6 +1531,34 @@ describe('sapphire-bootstrap', () => {
 			workflowStartupFailureNotifyTemplate.replace(
 				'      - pull-request-rebase\n',
 				'      - pull-request-rebase\n      - npm-publish\n',
+			),
+		);
+	});
+
+	it('adds Publish Cloudflare Workers to the startup failure notify workflow when the project has its own cloudflare-workers-publish workflow', () => {
+		const project = createProject();
+		mkdirSync(join(project, dirname(cloudflareWorkersPublishWorkflowPath)), { recursive: true });
+		writeFileSync(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
+
+		runBootstrap(project);
+
+		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
+			workflowStartupFailureNotifyTemplate.replace('    types:\n', '      - Publish Cloudflare Workers\n    types:\n'),
+		);
+	});
+
+	it('adds Publish Cloudflare Workers after npm-publish when the project has both workflows', () => {
+		const project = createProject();
+		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
+		writeFileSync(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
+		writeFileSync(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
+
+		runBootstrap(project);
+
+		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
+			workflowStartupFailureNotifyTemplate.replace(
+				'    types:\n',
+				'      - npm-publish\n      - Publish Cloudflare Workers\n    types:\n',
 			),
 		);
 	});

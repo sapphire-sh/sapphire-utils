@@ -42,7 +42,15 @@ const workflowRules = new Map([
 	['node-utils-update', { skippedInSelf: true, codeOwnerWithKey: 'assignee' }],
 	['node-verify', { skippedInSelf: true, excludedByFile: npmPublishPath, excludedByEntry: 'userscript-publish' }],
 	['userscript-publish', { requiresEntry: true, requiresAssets: true }],
-	['workflow-startup-failure-notify', { watchedWorkflows: [[npmPublishPath, 'npm-publish']] }],
+	[
+		'workflow-startup-failure-notify',
+		{
+			watchedWorkflows: [
+				[npmPublishPath, 'npm-publish'],
+				[join(workflowsDir, 'cloudflare-workers-publish.yml'), 'Publish Cloudflare Workers'],
+			],
+		},
+	],
 ]);
 
 const sectioned = new Set(['.gitignore', '.prettierignore']);
