@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from './logger';
-import { notifySlack } from './notify';
 import { chunkLines, createSlackLogBatcher } from './slackLogBatcher';
+import { postSlackWebhook } from './slackWebhook';
 
-vi.mock('./notify.js', () => ({
-	notifySlack: vi.fn().mockResolvedValue(undefined),
+vi.mock('./slackWebhook.js', () => ({
+	postSlackWebhook: vi.fn().mockResolvedValue(undefined),
 }));
 
 const webhookUrl = 'https://example.com/webhook';
@@ -38,8 +38,8 @@ describe('chunkLines', () => {
 describe('createSlackLogBatcher', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		vi.mocked(notifySlack).mockClear();
-		vi.mocked(notifySlack).mockResolvedValue(undefined);
+		vi.mocked(postSlackWebhook).mockClear();
+		vi.mocked(postSlackWebhook).mockResolvedValue(undefined);
 	});
 
 	afterEach(() => {
@@ -52,12 +52,12 @@ describe('createSlackLogBatcher', () => {
 
 		batcher.enqueue('first');
 		batcher.enqueue('second');
-		expect(notifySlack).not.toHaveBeenCalled();
+		expect(postSlackWebhook).not.toHaveBeenCalled();
 
 		await vi.advanceTimersByTimeAsync(1000);
 
-		expect(notifySlack).toHaveBeenCalledTimes(1);
-		expect(notifySlack).toHaveBeenCalledWith(webhookUrl, 'first\nsecond');
+		expect(postSlackWebhook).toHaveBeenCalledTimes(1);
+		expect(postSlackWebhook).toHaveBeenCalledWith(webhookUrl, 'first\nsecond');
 	});
 
 	it('sends one message per chunk in order', async () => {
@@ -67,7 +67,7 @@ describe('createSlackLogBatcher', () => {
 		batcher.enqueue('cd');
 		await vi.advanceTimersByTimeAsync(1000);
 
-		expect(vi.mocked(notifySlack).mock.calls).toEqual([
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([
 			[webhookUrl, 'ab'],
 			[webhookUrl, 'cd'],
 		]);
@@ -80,7 +80,7 @@ describe('createSlackLogBatcher', () => {
 		await vi.advanceTimersByTimeAsync(1000);
 		await vi.advanceTimersByTimeAsync(1000);
 
-		expect(notifySlack).toHaveBeenCalledTimes(1);
+		expect(postSlackWebhook).toHaveBeenCalledTimes(1);
 	});
 
 	it('cancels the scheduled timer when flush is called', async () => {
@@ -88,18 +88,18 @@ describe('createSlackLogBatcher', () => {
 
 		batcher.enqueue('first');
 		await batcher.flush();
-		expect(notifySlack).toHaveBeenCalledTimes(1);
+		expect(postSlackWebhook).toHaveBeenCalledTimes(1);
 
 		await vi.advanceTimersByTimeAsync(500);
 		batcher.enqueue('second');
 
 		// The cancelled timer would have fired here had flush left it scheduled
 		await vi.advanceTimersByTimeAsync(500);
-		expect(notifySlack).toHaveBeenCalledTimes(1);
+		expect(postSlackWebhook).toHaveBeenCalledTimes(1);
 
 		await vi.advanceTimersByTimeAsync(500);
-		expect(notifySlack).toHaveBeenCalledTimes(2);
-		expect(notifySlack).toHaveBeenLastCalledWith(webhookUrl, 'second');
+		expect(postSlackWebhook).toHaveBeenCalledTimes(2);
+		expect(postSlackWebhook).toHaveBeenLastCalledWith(webhookUrl, 'second');
 	});
 
 	it('sends nothing when flush runs with an empty queue', async () => {
@@ -107,13 +107,65 @@ describe('createSlackLogBatcher', () => {
 
 		await batcher.flush();
 
-		expect(notifySlack).not.toHaveBeenCalled();
+		expect(postSlackWebhook).not.toHaveBeenCalled();
 	});
 
-	it('logs the failure instead of throwing when a send fails', async () => {
+	it('does not queue its own failure when a logger sink feeds it', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.mocked(postSlackWebhook).mockRejectedValueOnce(new Error('webhook down'));
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
+		const removeSink = logger.addSink((entry) => batcher.enqueue(entry.message));
+
+		batcher.enqueue('first');
+		await vi.advanceTimersByTimeAsync(5000);
+		removeSink();
+
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([[webhookUrl, 'first']]);
+	});
+
+	it('keeps flush pending until a send already in progress finishes', async () => {
+		const { promise, resolve } = Promise.withResolvers<undefined>();
+		vi.mocked(postSlackWebhook).mockReturnValueOnce(promise);
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
+		const onFlushed = vi.fn();
+
+		batcher.enqueue('first');
+		await vi.advanceTimersByTimeAsync(1000);
+		const flushing = (async () => {
+			await batcher.flush();
+			onFlushed();
+		})();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onFlushed).not.toHaveBeenCalled();
+
+		resolve(undefined);
+		await flushing;
+		expect(onFlushed).toHaveBeenCalledTimes(1);
+	});
+
+	it('sends lines queued during a send only after that send finishes', async () => {
+		const { promise, resolve } = Promise.withResolvers<undefined>();
+		vi.mocked(postSlackWebhook).mockReturnValueOnce(promise);
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
+
+		batcher.enqueue('first');
+		await vi.advanceTimersByTimeAsync(1000);
+		batcher.enqueue('second');
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([[webhookUrl, 'first']]);
+
+		resolve(undefined);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([
+			[webhookUrl, 'first'],
+			[webhookUrl, 'second'],
+		]);
+	});
+
+	it('writes the failure to the console instead of throwing when a send fails', async () => {
 		const error = new Error('webhook down');
-		vi.mocked(notifySlack).mockRejectedValueOnce(error);
-		const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+		vi.mocked(postSlackWebhook).mockRejectedValueOnce(error);
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000, maxChunkLength: 4 });
 
 		batcher.enqueue('ab');
@@ -124,6 +176,6 @@ describe('createSlackLogBatcher', () => {
 		expect(errorSpy).toHaveBeenCalledTimes(1);
 		expect(errorSpy).toHaveBeenCalledWith(expect.any(String), error);
 		// the remaining chunk is still sent after the failure
-		expect(notifySlack).toHaveBeenCalledTimes(2);
+		expect(postSlackWebhook).toHaveBeenCalledTimes(2);
 	});
 });

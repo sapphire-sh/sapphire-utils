@@ -1,34 +1,14 @@
 import { logger } from './logger.js';
-import { sleep } from './sleep.js';
+import { postSlackWebhook } from './slackWebhook.js';
 
-const MAX_RETRIES = 2;
-const FALLBACK_RETRY_DELAY_MS = 2048;
+const MATTERMOST_TIMEOUT_MS = 4096;
 
 export const notifySlack = async (url: string, text: string): Promise<void> => {
 	logger.debug('[notifySlack] posting to webhook', { textLength: text.length });
-	for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-		const resp = await fetch(url, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ text }),
-		});
-		logger.debug('[notifySlack] response received', { status: resp.status });
-		if (resp.ok) {
-			return;
-		}
-		if (resp.status !== 429 || attempt === MAX_RETRIES) {
-			throw new Error(`Slack webhook failed: HTTP ${resp.status}`);
-		}
-		const retryAfterHeader = resp.headers.get('retry-after');
-		const delayMs =
-			retryAfterHeader !== null && retryAfterHeader !== ''
-				? Number.parseInt(retryAfterHeader, 10) * 1000
-				: FALLBACK_RETRY_DELAY_MS;
-		logger.debug('[notifySlack] rate limited, retrying', { attempt, delayMs });
-		await sleep(delayMs);
-	}
+	await postSlackWebhook(url, text, {
+		onResponse: (status) => logger.debug('[notifySlack] response received', { status }),
+		onRetry: (attempt, delayMs) => logger.debug('[notifySlack] rate limited, retrying', { attempt, delayMs }),
+	});
 };
 
 export const pingHealthchecks = async (url: string, timeoutMs = 4096): Promise<void> => {
@@ -59,6 +39,7 @@ export const notifyMattermost = async (
 			'Content-Type': 'application/json',
 		},
 		body: JSON.stringify({ channel_id: channelId, message }),
+		signal: AbortSignal.timeout(MATTERMOST_TIMEOUT_MS),
 	});
 	logger.debug('[notifyMattermost] response received', { status: resp.status });
 	if (!resp.ok) {

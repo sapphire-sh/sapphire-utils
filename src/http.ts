@@ -17,7 +17,7 @@ export interface FetchRetryOptions {
 	timeoutMs?: number;
 }
 
-const parseRetryAfterMs = (response: Response): number | undefined => {
+export const parseRetryAfterMs = (response: Response): number | undefined => {
 	const header = response.headers.get('retry-after');
 	if (header === null || header === '') {
 		return undefined;

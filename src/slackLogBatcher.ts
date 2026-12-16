@@ -1,5 +1,4 @@
-import { logger } from './logger.js';
-import { notifySlack } from './notify.js';
+import { postSlackWebhook } from './slackWebhook.js';
 
 export interface SlackLogBatcherOptions {
 	webhookUrl: string;
@@ -39,6 +38,20 @@ export const createSlackLogBatcher = (options: SlackLogBatcherOptions): SlackLog
 
 	let queue: string[] = [];
 	let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
+	let sending: Promise<void> = Promise.resolve();
+
+	const sendAfter = async (previous: Promise<void>, lines: string[]): Promise<void> => {
+		await previous;
+
+		for (const chunk of chunkLines(lines, maxChunkLength)) {
+			try {
+				await postSlackWebhook(webhookUrl, chunk);
+			} catch (error) {
+				// The logger would hand this line to its sinks, and a sink feeding this batcher would send it again.
+				console.error('[slackLogBatcher] failed to send a chunk', error);
+			}
+		}
+	};
 
 	const flush = async (): Promise<void> => {
 		if (timer !== null) {
@@ -49,16 +62,8 @@ export const createSlackLogBatcher = (options: SlackLogBatcherOptions): SlackLog
 		const lines = queue;
 		queue = [];
 
-		for (const chunk of chunkLines(lines, maxChunkLength)) {
-			try {
-				await notifySlack(webhookUrl, chunk);
-			} catch (error) {
-				logger.error(
-					'[slackLogBatcher] failed to send a chunk',
-					error instanceof Error ? error : { error: String(error) },
-				);
-			}
-		}
+		sending = sendAfter(sending, lines);
+		await sending;
 	};
 
 	const enqueue = (line: string) => {

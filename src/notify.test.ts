@@ -17,6 +17,7 @@ describe('notifySlack', () => {
 
 	afterEach(() => {
 		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
 	});
 
 	it('sends a POST request with the correct body', async () => {
@@ -28,7 +29,24 @@ describe('notifySlack', () => {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ text: 'hello' }),
+			signal: expect.any(AbortSignal),
 		});
+	});
+
+	it('logs each step of a retried send at the debug level', async () => {
+		const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(new Response(null, { status: 429 }))
+			.mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+		await notifySlack(mockUrl, 'hello');
+
+		expect(debugSpy.mock.calls).toEqual([
+			['[notifySlack] posting to webhook', { textLength: 5 }],
+			['[notifySlack] response received', { status: 429 }],
+			['[notifySlack] rate limited, retrying', { attempt: 1, delayMs: 2048 }],
+			['[notifySlack] response received', { status: 200 }],
+		]);
 	});
 
 	it('throws when the response is not ok', async () => {
@@ -54,7 +72,7 @@ describe('notifySlack', () => {
 		await notifySlack(mockUrl, 'hello');
 
 		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(sleep).toHaveBeenCalledWith(3000);
+		expect(sleep).toHaveBeenCalledWith(3000, 0);
 	});
 
 	it('retries after the fallback delay when Retry-After is absent', async () => {
@@ -65,7 +83,7 @@ describe('notifySlack', () => {
 		await notifySlack(mockUrl, 'hello');
 
 		expect(fetch).toHaveBeenCalledTimes(2);
-		expect(sleep).toHaveBeenCalledWith(2048);
+		expect(sleep).toHaveBeenCalledWith(2048, 0);
 	});
 
 	it('throws after exhausting retries when rate limiting persists', async () => {
@@ -103,6 +121,7 @@ describe('notifyMattermost', () => {
 				'Content-Type': 'application/json',
 			},
 			body: JSON.stringify({ channel_id: channelId, message: 'hello' }),
+			signal: expect.any(AbortSignal),
 		});
 	});
 
