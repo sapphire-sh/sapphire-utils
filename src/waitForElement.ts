@@ -1,4 +1,3 @@
-import { isNonNullable } from './isNonNullable.js';
 import { sleep } from './sleep.js';
 
 const poll = async <T>(
@@ -51,7 +50,7 @@ export const waitForElements = async <T extends HTMLElement>(
 		for (const selector of selectors) {
 			const elements = root.querySelectorAll<T>(selector);
 			if (elements.length > 0) {
-				return Array.from(elements).filter(isNonNullable);
+				return Array.from(elements);
 			}
 		}
 		return null;

@@ -72,14 +72,7 @@ export class Queue<T extends Value> {
 	}
 
 	public has(value: T): boolean {
-		let node = this.head;
-		while (node !== null) {
-			if (node.value === value) {
-				return true;
-			}
-			node = node.next;
-		}
-		return false;
+		return this.some((queuedValue) => queuedValue === value);
 	}
 
 	public some(predicate: (value: T) => boolean): boolean {

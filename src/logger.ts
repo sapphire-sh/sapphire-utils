@@ -55,7 +55,7 @@ const serializePayload = (payload: unknown): string => {
 		serialized = '"[unserializable]"';
 	}
 	const json = serialized ?? `"[${typeof payload}]"`;
-	return json.padStart(json.length + 1);
+	return ` ${json}`;
 };
 
 const levelMap: Record<string, LogLevel | undefined> = {
@@ -83,7 +83,7 @@ const log = (level: LogLevel, message: string, payload?: unknown) => {
 	}
 
 	const timestamp = Temporal.Now.instant();
-	const prefix = `[${timestamp.toString({ smallestUnit: 'millisecond' })}] [${LogLevel[level].toUpperCase()}]`;
+	const prefix = `[${timestamp.toString({ smallestUnit: 'millisecond' })}] [${LogLevel[level]}]`;
 	const payloadStr = payload === undefined ? '' : serializePayload(payload);
 	const output = `${prefix} ${message}${payloadStr}`;
 
