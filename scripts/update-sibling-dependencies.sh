@@ -1,5 +1,7 @@
 #!/bin/zsh
 
+setopt pipefail
+
 DRY_RUN=false
 [[ "$1" == "--dry-run" ]] && DRY_RUN=true
 
@@ -23,6 +25,14 @@ if [[ "$LOCAL" != "$LATEST" ]]; then
   exit 1
 fi
 
+install_dependencies() {
+  (cd "$1" && npm install --no-audit --no-fund --ignore-scripts 2>&1 | tail -1)
+}
+
+run_bootstrap() {
+  (cd "$1" && npm run bootstrap 2>&1 | tail -1)
+}
+
 echo "latest $PACKAGE: $LATEST"
 $DRY_RUN && echo "(dry run)"
 echo ""
@@ -39,9 +49,17 @@ find "$PARENT_DIR" -maxdepth 3 -name package.json -not -path '*/node_modules/*' 
     else
       echo "$label: $current → $LATEST"
       if ! $DRY_RUN; then
-        sed -i '' "s|\"$PACKAGE\": *\"[^\"]*\"|\"$PACKAGE\": \"^$LATEST\"|" "$pkg"
-        (cd "$dir" && npm install --no-audit --no-fund --ignore-scripts 2>&1 | tail -1) || echo "$label: npm install failed (manual fix needed)"
-        grep -q '"bootstrap"' "$pkg" && (cd "$dir" && npm run bootstrap 2>&1 | tail -1)
+        sed -i .previous "s|\"$PACKAGE\": *\"[^\"]*\"|\"$PACKAGE\": \"^$LATEST\"|" "$pkg"
+        if install_dependencies "$dir"; then
+          rm "$pkg.previous"
+          # bootstrap can add dependencies to package.json, so the lockfile is refreshed after it
+          if grep -q '"bootstrap"' "$pkg" && ! { run_bootstrap "$dir" && install_dependencies "$dir"; }; then
+            echo "$label: bootstrap failed (manual fix needed)"
+          fi
+        else
+          mv "$pkg.previous" "$pkg"
+          echo "$label: npm install failed, package.json restored"
+        fi
       fi
     fi
   fi

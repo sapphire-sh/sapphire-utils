@@ -4,6 +4,6 @@
 		"allowJs": true,
 		"noEmit": true
 	},
-	"include": ["src", "bin", "*.ts", "*.js"],
+	"include": ["src", "bin", "scripts", "*.ts", "*.js"],
 	"exclude": ["node_modules"]
 }
