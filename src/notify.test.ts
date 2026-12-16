@@ -150,11 +150,21 @@ describe('pingHealthchecks', () => {
 	});
 
 	it('warns without throwing when the request fails', async () => {
-		vi.mocked(fetch).mockRejectedValue(new Error('network down'));
+		const error = new Error('fetch failed', { cause: new Error('network down') });
+		vi.mocked(fetch).mockRejectedValue(error);
 
 		await expect(pingHealthchecks(pingUrl)).resolves.toBeUndefined();
 
 		expect(logger.warn).toHaveBeenCalledTimes(1);
-		expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { message: 'network down' });
+		expect(logger.warn).toHaveBeenCalledWith(expect.any(String), error);
+	});
+
+	it('warns with the stringified value when the request rejects with a non-Error', async () => {
+		vi.mocked(fetch).mockRejectedValue('network down');
+
+		await expect(pingHealthchecks(pingUrl)).resolves.toBeUndefined();
+
+		expect(logger.warn).toHaveBeenCalledTimes(1);
+		expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { error: 'network down' });
 	});
 });

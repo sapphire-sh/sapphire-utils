@@ -22,7 +22,8 @@ const parseRetryAfterMs = (response: Response): number | undefined => {
 	if (header === null || header === '') {
 		return undefined;
 	}
-	return Number.parseInt(header, 10) * 1000;
+	const seconds = Number.parseInt(header, 10);
+	return Number.isNaN(seconds) ? undefined : seconds * 1000;
 };
 
 export const fetchWithRetry = async (

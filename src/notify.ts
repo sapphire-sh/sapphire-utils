@@ -41,9 +41,7 @@ export const pingHealthchecks = async (url: string, timeoutMs = 4096): Promise<v
 			logger.warn('[pingHealthchecks] ping failed', { status: resp.status });
 		}
 	} catch (error) {
-		logger.warn('[pingHealthchecks] ping threw', {
-			message: error instanceof Error ? error.message : String(error),
-		});
+		logger.warn('[pingHealthchecks] ping threw', error instanceof Error ? error : { error: String(error) });
 	}
 };
 

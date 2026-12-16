@@ -80,6 +80,28 @@ describe('fetchWithRetry', () => {
 		await expect(promise).resolves.toMatchObject({ status: 200 });
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
+
+	it('waits the exponential backoff when the Retry-After header is a date', async () => {
+		const fetchMock = mockFetch()
+			.mockResolvedValueOnce(
+				new Response(null, {
+					status: 429,
+					statusText: 'Too Many Requests',
+					headers: { 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' },
+				}),
+			)
+			.mockResolvedValue(new Response('body', { status: 200 }));
+		vi.useFakeTimers();
+
+		const promise = fetchWithRetry(url, undefined, { baseDelayMs: 1000, jitterMs: 0 });
+
+		await vi.advanceTimersByTimeAsync(999);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(promise).resolves.toMatchObject({ status: 200 });
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
 });
 
 describe('fetchJson', () => {
