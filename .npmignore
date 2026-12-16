@@ -1,8 +1,0 @@
-node_modules
-src
-.editorconfig
-.gitignore
-.npmignore
-.prettierrc
-tsconfig.json
-prettier.config.ts
