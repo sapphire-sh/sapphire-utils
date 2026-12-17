@@ -1,6 +1,6 @@
 {
 	"name": "@sapphire-sh/utils",
-	"version": "3.71.0",
+	"version": "3.72.0",
 	"description": "@sapphire-sh/utils",
 	"type": "module",
 	"sideEffects": false,
