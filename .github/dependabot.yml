@@ -18,6 +18,9 @@ updates:
     ignore:
       - dependency-name: '@sapphire-sh/utils'
       - dependency-name: '@sapphire-sh/ui'
+      - dependency-name: 'ts-loader'
+        update-types:
+          - 'version-update:semver-major'
     assignees:
       - 'sapphire-sh'
   - package-ecosystem: github-actions
