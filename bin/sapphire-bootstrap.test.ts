@@ -1569,7 +1569,7 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('writes the pull request rebase workflow that calls the shared template on issue comments', () => {
+	it('writes the pull request rebase workflow that calls the shared template on issue comments and pushes to main', () => {
 		const project = createProject();
 
 		const output = runBootstrap(project);
@@ -1583,6 +1583,9 @@ describe('sapphire-bootstrap', () => {
 				'  issue_comment:',
 				'    types:',
 				'      - created',
+				'  push:',
+				'    branches:',
+				'      - main',
 				'',
 				'jobs:',
 				'  rebase:',
