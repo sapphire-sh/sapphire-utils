@@ -9,17 +9,16 @@ vi.mock('./sleep.js', () => ({
 
 const mockUrl = 'https://example.com/webhook';
 
+beforeEach(() => {
+	vi.stubGlobal('fetch', vi.fn());
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
 describe('notifySlack', () => {
-	beforeEach(() => {
-		vi.stubGlobal('fetch', vi.fn());
-		vi.mocked(sleep).mockClear();
-	});
-
-	afterEach(() => {
-		vi.unstubAllGlobals();
-		vi.restoreAllMocks();
-	});
-
 	it('sends a POST request with the correct body', async () => {
 		vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 200 }));
 
@@ -101,14 +100,6 @@ describe('notifyMattermost', () => {
 	const token = 'mytoken';
 	const channelId = 'abc123';
 
-	beforeEach(() => {
-		vi.stubGlobal('fetch', vi.fn());
-	});
-
-	afterEach(() => {
-		vi.unstubAllGlobals();
-	});
-
 	it('sends a POST request with the correct body', async () => {
 		vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 200 }));
 
@@ -138,13 +129,7 @@ describe('pingHealthchecks', () => {
 	const pingUrl = 'https://hc.example.com/ping/abc123';
 
 	beforeEach(() => {
-		vi.stubGlobal('fetch', vi.fn());
 		vi.spyOn(logger, 'warn').mockImplementation(() => {});
-	});
-
-	afterEach(() => {
-		vi.unstubAllGlobals();
-		vi.restoreAllMocks();
 	});
 
 	it('sends a GET request with a timeout signal', async () => {

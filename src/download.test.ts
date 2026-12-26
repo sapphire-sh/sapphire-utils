@@ -1,22 +1,13 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { readFile, writeFile } from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setupTemporaryDirectory } from '../test/helpers';
 import { download } from './download';
 import { HttpError } from './http';
 
 const url = 'https://example.test/file.bin';
 
 describe('download', () => {
-	let directory = '';
-
-	beforeAll(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'sapphire-utils-'));
-	});
-
-	afterAll(async () => {
-		await rm(directory, { recursive: true, force: true });
-	});
+	const resolvePath = setupTemporaryDirectory();
 
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -24,7 +15,7 @@ describe('download', () => {
 
 	it('streams the response body into the file and returns its size', async () => {
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('hello world'));
-		const filePath = join(directory, 'body.txt');
+		const filePath = resolvePath('body.txt');
 
 		await expect(download(url, filePath)).resolves.toBe(11);
 		await expect(readFile(filePath, 'utf-8')).resolves.toBe('hello world');
@@ -39,7 +30,7 @@ describe('download', () => {
 			},
 		});
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
-		const filePath = join(directory, 'chunked.txt');
+		const filePath = resolvePath('chunked.txt');
 
 		await expect(download(url, filePath)).resolves.toBe(12);
 		await expect(readFile(filePath, 'utf-8')).resolves.toBe('first second');
@@ -55,7 +46,7 @@ describe('download', () => {
 			},
 		});
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
-		const filePath = join(directory, 'existing.txt');
+		const filePath = resolvePath('existing.txt');
 		await writeFile(filePath, 'old content');
 
 		await expect(download(url, filePath)).rejects.toThrow('connection lost');
@@ -68,7 +59,7 @@ describe('download', () => {
 			.spyOn(globalThis, 'fetch')
 			.mockResolvedValue(new Response(null, { status: 429, headers: { 'retry-after': '2' } }));
 
-		await expect(download(url, join(directory, 'limited.txt'))).rejects.toMatchObject({
+		await expect(download(url, resolvePath('limited.txt'))).rejects.toMatchObject({
 			status: 429,
 			retryAfterMs: 2000,
 		});
@@ -78,12 +69,12 @@ describe('download', () => {
 	it('throws an HttpError when the response is not ok', async () => {
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404, statusText: 'Not Found' }));
 
-		await expect(download(url, join(directory, 'missing.txt'))).rejects.toThrow(HttpError);
+		await expect(download(url, resolvePath('missing.txt'))).rejects.toThrow(HttpError);
 	});
 
 	it('throws when the response has no body', async () => {
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
 
-		await expect(download(url, join(directory, 'empty.txt'))).rejects.toThrow('Response body is empty');
+		await expect(download(url, resolvePath('empty.txt'))).rejects.toThrow('Response body is empty');
 	});
 });

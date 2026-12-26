@@ -1,12 +1,12 @@
 import { sleep } from './sleep.js';
 
-const poll = async <T>(
-	handler: () => T | null,
-	options?: {
-		timeout?: number;
-		jitter?: number;
-	},
-): Promise<T | null> => {
+interface WaitOptions {
+	parent?: ParentNode;
+	timeout?: number;
+	jitter?: number;
+}
+
+const poll = async <T>(handler: () => T | null, options?: WaitOptions): Promise<T | null> => {
 	const { timeout = 10000, jitter = 0 } = options ?? {};
 	let elapsedTime = 0;
 	const intervalTime = 100;
@@ -26,11 +26,7 @@ const poll = async <T>(
 
 export const waitForElement = async <T extends HTMLElement>(
 	selector: string,
-	options?: {
-		parent?: ParentNode;
-		timeout?: number;
-		jitter?: number;
-	},
+	options?: WaitOptions,
 ): Promise<T | null> => {
 	const root = options?.parent ?? document;
 	return poll(() => root.querySelector<T>(selector), options);
@@ -38,11 +34,7 @@ export const waitForElement = async <T extends HTMLElement>(
 
 export const waitForElements = async <T extends HTMLElement>(
 	selector: string | string[],
-	options?: {
-		parent?: HTMLElement;
-		timeout?: number;
-		jitter?: number;
-	},
+	options?: WaitOptions,
 ): Promise<T[] | null> => {
 	const root = options?.parent ?? document;
 	const selectors = Array.isArray(selector) ? selector : [selector];

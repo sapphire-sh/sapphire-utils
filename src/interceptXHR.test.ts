@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { silenceConsole } from '../test/helpers';
 import { interceptXHR } from './interceptXHR';
 
 // The module reads XMLHttpRequest.prototype while it loads, so the fake is installed ahead of the imports.
@@ -29,7 +30,7 @@ describe('interceptXHR', () => {
 	};
 
 	beforeEach(() => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
+		silenceConsole();
 	});
 
 	afterEach(() => {

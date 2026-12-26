@@ -6,4 +6,4 @@ const escapeMap: Record<string, string> = {
 	'&': '&amp;',
 };
 
-export const escapeHtml = (value: string): string => value.replaceAll(/["'<>&]/g, (match) => escapeMap[match] ?? match);
+export const escapeHtml = (value: string): string => value.replaceAll(/["'<>&]/g, (match) => escapeMap[match]);

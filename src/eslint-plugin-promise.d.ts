@@ -3,7 +3,6 @@ declare module 'eslint-plugin-promise' {
 
 	const plugin: {
 		configs: {
-			recommended: Linter.Config;
 			'flat/recommended': Linter.Config;
 		};
 	};

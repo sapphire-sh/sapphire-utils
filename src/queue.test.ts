@@ -40,6 +40,16 @@ describe('Queue', () => {
 		expect(q.isEmpty()).toBe(true);
 	});
 
+	it('enqueues again after all items are dequeued', () => {
+		const q = new Queue<number>();
+		q.enqueue(1);
+		q.dequeue();
+		q.enqueue(2);
+		q.enqueue(3);
+		expect(q.toArray()).toEqual([2, 3]);
+		expect(q.size).toBe(2);
+	});
+
 	it('peek returns the head value without removing it', () => {
 		const q = new Queue<number>();
 		q.enqueue(10);

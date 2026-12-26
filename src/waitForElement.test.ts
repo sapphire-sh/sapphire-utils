@@ -4,7 +4,7 @@ import { waitForElements } from './waitForElement';
 describe('waitForElements', () => {
 	it('returns every element the selector matches in order', async () => {
 		const elements = [{ id: 'first' }, { id: 'second' }];
-		const parent = { querySelectorAll: () => elements } as unknown as HTMLElement;
+		const parent = { querySelectorAll: () => elements } as unknown as ParentNode;
 
 		await expect(waitForElements('.item', { parent })).resolves.toEqual([{ id: 'first' }, { id: 'second' }]);
 	});

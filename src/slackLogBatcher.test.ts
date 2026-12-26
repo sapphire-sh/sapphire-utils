@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { silenceConsole } from '../test/helpers';
 import { logger } from './logger';
 import { chunkLines, createSlackLogBatcher } from './slackLogBatcher';
 import { postSlackWebhook } from './slackWebhook';
@@ -38,7 +39,7 @@ describe('chunkLines', () => {
 describe('createSlackLogBatcher', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		vi.mocked(postSlackWebhook).mockClear();
+		silenceConsole();
 		vi.mocked(postSlackWebhook).mockResolvedValue(undefined);
 	});
 
@@ -111,7 +112,6 @@ describe('createSlackLogBatcher', () => {
 	});
 
 	it('does not queue its own failure when a logger sink feeds it', async () => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
 		vi.mocked(postSlackWebhook).mockRejectedValueOnce(new Error('webhook down'));
 		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
 		const removeSink = logger.addSink((entry) => batcher.enqueue(entry.message));
@@ -165,7 +165,6 @@ describe('createSlackLogBatcher', () => {
 	it('writes the failure to the console instead of throwing when a send fails', async () => {
 		const error = new Error('webhook down');
 		vi.mocked(postSlackWebhook).mockRejectedValueOnce(error);
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000, maxChunkLength: 4 });
 
 		batcher.enqueue('ab');
@@ -173,8 +172,8 @@ describe('createSlackLogBatcher', () => {
 
 		await expect(batcher.flush()).resolves.toBeUndefined();
 
-		expect(errorSpy).toHaveBeenCalledTimes(1);
-		expect(errorSpy).toHaveBeenCalledWith(expect.any(String), error);
+		expect(console.error).toHaveBeenCalledTimes(1);
+		expect(console.error).toHaveBeenCalledWith(expect.any(String), error);
 		// the remaining chunk is still sent after the failure
 		expect(postSlackWebhook).toHaveBeenCalledTimes(2);
 	});

@@ -18,7 +18,7 @@ describe('eslint config', () => {
 			expect(lint(`import '${name}';\n`)).toEqual([
 				{
 					ruleId: 'no-restricted-imports',
-					message: `'${name}' import is restricted from being used. Use \`node:${name}\` instead.`,
+					message: expect.stringContaining(`Use \`node:${name}\` instead.`),
 				},
 			]);
 		},
@@ -28,19 +28,22 @@ describe('eslint config', () => {
 		expect(lint("import 'sqlite';\nimport 'module';\n")).toEqual([
 			{
 				ruleId: 'no-restricted-imports',
-				message: "'module' import is restricted from being used. Use `node:module` instead.",
+				message: expect.stringContaining('Use `node:module` instead.'),
 			},
 		]);
 	});
 
 	it.each(['then', 'catch'])('reports a .%s() call once', (method) => {
-		expect(
-			lint(`export const load = (task: Promise<void>, handler: () => void) => task.${method}(handler);\n`),
-		).toEqual([
-			{
-				ruleId: 'promise/prefer-await-to-then',
-				message: 'Prefer await to then()/catch()/finally().',
-			},
+		const messages = lint(
+			`export const load = (task: Promise<void>, handler: () => void) => task.${method}(handler);\n`,
+		);
+
+		expect(messages.map(({ ruleId }) => ruleId)).toEqual(['promise/prefer-await-to-then']);
+	});
+
+	it('reports an explicit any', () => {
+		expect(lint('export const value: any = 1;\n').map(({ ruleId }) => ruleId)).toEqual([
+			'@typescript-eslint/no-explicit-any',
 		]);
 	});
 });

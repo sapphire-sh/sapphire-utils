@@ -72,7 +72,6 @@ export default defineConfig(
 			'@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
 			'@typescript-eslint/consistent-type-definitions': ['error', 'interface'],
 			'@typescript-eslint/consistent-type-imports': ['error', { fixStyle: 'separate-type-imports' }],
-			'@typescript-eslint/no-explicit-any': 'error',
 			'@typescript-eslint/no-namespace': 'off',
 			'@typescript-eslint/no-non-null-assertion': 'error',
 			'@typescript-eslint/no-shadow': 'off',

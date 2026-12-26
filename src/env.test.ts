@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { runWithoutProcess } from '../test/helpers';
 import { readEnv, requireEnv } from './env';
 
 const variableName = 'SAPPHIRE_UTILS_TEST_ENV';
 
-describe('readEnv', () => {
-	afterEach(() => {
-		delete process.env[variableName];
-	});
+afterEach(() => {
+	delete process.env[variableName];
+});
 
+describe('readEnv', () => {
 	it('returns undefined when the variable is unset', () => {
-		delete process.env[variableName];
 		expect(readEnv(variableName)).toBeUndefined();
 	});
 
@@ -23,25 +23,13 @@ describe('readEnv', () => {
 		expect(readEnv(variableName)).toBe('value');
 	});
 
-	it('returns undefined when process is not defined', () => {
-		const originalProcess = globalThis.process;
-		Reflect.deleteProperty(globalThis, 'process');
-
-		try {
-			expect(readEnv(variableName)).toBeUndefined();
-		} finally {
-			globalThis.process = originalProcess;
-		}
+	it('returns undefined when process is not defined', async () => {
+		await expect(runWithoutProcess(() => readEnv(variableName))).resolves.toBeUndefined();
 	});
 });
 
 describe('requireEnv', () => {
-	afterEach(() => {
-		delete process.env[variableName];
-	});
-
 	it('throws when the variable is unset', () => {
-		delete process.env[variableName];
 		expect(() => requireEnv(variableName)).toThrow(`Missing required env var: ${variableName}`);
 	});
 

@@ -4,5 +4,5 @@
 		"allowJs": true,
 		"noEmit": true
 	},
-	"include": ["src", "bin", "scripts", "*.ts", "*.js"]
+	"include": ["src", "bin", "scripts", "test", "*.ts", "*.js"]
 }

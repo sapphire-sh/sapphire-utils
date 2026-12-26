@@ -1,21 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runWithoutProcess, silenceConsole } from '../test/helpers';
 import type { LogSink } from './logger';
 import { LogLevel, logger } from './logger';
 
+beforeEach(() => {
+	silenceConsole();
+	// Reset to default level before each test
+	logger.setLevel(LogLevel.INFO);
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
 describe('logger', () => {
-	beforeEach(() => {
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(console, 'debug').mockImplementation(() => {});
-		// Reset to default level before each test
-		logger.setLevel(LogLevel.INFO);
-	});
-
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
 	it('info logs to console.log', () => {
 		logger.info('test message');
 		expect(console.log).toHaveBeenCalledOnce();
@@ -202,19 +200,10 @@ describe('logger sinks', () => {
 		return remove;
 	};
 
-	beforeEach(() => {
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(console, 'debug').mockImplementation(() => {});
-		logger.setLevel(LogLevel.INFO);
-	});
-
 	afterEach(() => {
 		while (removers.length > 0) {
 			removers.pop()?.();
 		}
-		vi.restoreAllMocks();
 	});
 
 	it('passes the entry to a registered sink', () => {
@@ -296,7 +285,6 @@ describe('logger initialization from LOG_LEVEL', () => {
 		} else {
 			process.env.LOG_LEVEL = originalEnv;
 		}
-		vi.restoreAllMocks();
 	});
 
 	const loadLogger = async (level: string | undefined) => {
@@ -311,55 +299,40 @@ describe('logger initialization from LOG_LEVEL', () => {
 
 	it('initializes to DEBUG when LOG_LEVEL=debug', async () => {
 		const { logger } = await loadLogger('debug');
-		const spy = vi.spyOn(console, 'debug').mockImplementation(() => {});
 		logger.debug('debug message');
-		expect(spy).toHaveBeenCalledOnce();
+		expect(console.debug).toHaveBeenCalledOnce();
 	});
 
 	it('is case-insensitive for LOG_LEVEL=DEBUG', async () => {
 		const { logger } = await loadLogger('DEBUG');
-		const spy = vi.spyOn(console, 'debug').mockImplementation(() => {});
 		logger.debug('debug message');
-		expect(spy).toHaveBeenCalledOnce();
+		expect(console.debug).toHaveBeenCalledOnce();
 	});
 
 	it('defaults to INFO when LOG_LEVEL is unset', async () => {
 		const { logger } = await loadLogger(undefined);
-		const spy = vi.spyOn(console, 'debug').mockImplementation(() => {});
 		logger.debug('debug message');
-		expect(spy).not.toHaveBeenCalled();
+		expect(console.debug).not.toHaveBeenCalled();
 	});
 
 	it('defaults to INFO when LOG_LEVEL is an empty string', async () => {
 		const { logger } = await loadLogger('');
-		const spy = vi.spyOn(console, 'debug').mockImplementation(() => {});
 		logger.debug('debug message');
-		expect(spy).not.toHaveBeenCalled();
+		expect(console.debug).not.toHaveBeenCalled();
 	});
 
 	it('falls back to INFO on an invalid LOG_LEVEL', async () => {
 		const { logger } = await loadLogger('verbose');
-		const spy = vi.spyOn(console, 'debug').mockImplementation(() => {});
 		logger.debug('debug message');
-		expect(spy).not.toHaveBeenCalled();
+		expect(console.debug).not.toHaveBeenCalled();
 	});
 
 	it('loads at INFO when process is not defined', async () => {
 		process.env.LOG_LEVEL = 'debug';
 		vi.resetModules();
 
-		const originalProcess = globalThis.process;
-		Reflect.deleteProperty(globalThis, 'process');
-
-		let loaded;
-		try {
-			loaded = await import('./logger');
-		} finally {
-			globalThis.process = originalProcess;
-		}
-
-		const spy = vi.spyOn(console, 'debug').mockImplementation(() => {});
-		loaded.logger.debug('debug message');
-		expect(spy).not.toHaveBeenCalled();
+		const { logger } = await runWithoutProcess(async () => import('./logger'));
+		logger.debug('debug message');
+		expect(console.debug).not.toHaveBeenCalled();
 	});
 });

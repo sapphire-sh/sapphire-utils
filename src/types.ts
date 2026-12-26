@@ -1,4 +1,2 @@
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type Tail<T extends readonly any[]> = T extends [any, ...infer Rest] ? Rest : never;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type Last<T extends readonly any[]> = T extends [...any, infer L] ? L : never;
+export type Tail<T extends readonly unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never;
+export type Last<T extends readonly unknown[]> = T extends [...unknown[], infer L] ? L : never;

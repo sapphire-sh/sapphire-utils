@@ -6,10 +6,7 @@ export const readEnv = (name: string): string | undefined => {
 	}
 
 	const value = process.env[name];
-	if (value === undefined || value === '') {
-		return undefined;
-	}
-	return value;
+	return value === '' ? undefined : value;
 };
 
 export const requireEnv = (name: string): string => {

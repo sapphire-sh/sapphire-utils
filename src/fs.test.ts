@@ -1,7 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFile, writeFile } from 'node:fs/promises';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setupTemporaryDirectory } from '../test/helpers';
 import { fileExists, mkdir, readJson, writeJson } from './fs';
 
 const { lstatMock, mkdirMock } = vi.hoisted(() => ({
@@ -29,12 +28,12 @@ const path = '/tmp/sapphire-utils-test';
 const notFoundError = Object.assign(new Error('no such file or directory'), { code: 'ENOENT' });
 const permissionError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
 
-describe('fileExists', () => {
-	beforeEach(() => {
-		lstatMock.mockReset();
-		mkdirMock.mockReset();
-	});
+beforeEach(() => {
+	lstatMock.mockReset();
+	mkdirMock.mockReset();
+});
 
+describe('fileExists', () => {
 	it('returns true when the path can be stat-ed', async () => {
 		lstatMock.mockResolvedValue({});
 
@@ -56,11 +55,6 @@ describe('fileExists', () => {
 });
 
 describe('mkdir', () => {
-	beforeEach(() => {
-		lstatMock.mockReset();
-		mkdirMock.mockReset();
-	});
-
 	it('does nothing when the path already exists', async () => {
 		lstatMock.mockResolvedValue({});
 
@@ -87,18 +81,10 @@ describe('mkdir', () => {
 });
 
 describe('readJson and writeJson', () => {
-	let directory = '';
-
-	beforeAll(async () => {
-		directory = await mkdtemp(join(tmpdir(), 'sapphire-utils-'));
-	});
-
-	afterAll(async () => {
-		await rm(directory, { recursive: true, force: true });
-	});
+	const resolvePath = setupTemporaryDirectory();
 
 	it('round trips a value through a file', async () => {
-		const filePath = join(directory, 'round-trip.json');
+		const filePath = resolvePath('round-trip.json');
 		const data = { name: 'sapphire', tags: ['a', 'b'], nested: { count: 2 } };
 
 		await writeJson(filePath, data);
@@ -107,7 +93,7 @@ describe('readJson and writeJson', () => {
 	});
 
 	it('writes two-space indentation and a trailing newline', async () => {
-		const filePath = join(directory, 'formatted.json');
+		const filePath = resolvePath('formatted.json');
 
 		await writeJson(filePath, { a: 1, b: [2] });
 
@@ -115,7 +101,7 @@ describe('readJson and writeJson', () => {
 	});
 
 	it('rejects when the file holds invalid JSON', async () => {
-		const filePath = join(directory, 'invalid.json');
+		const filePath = resolvePath('invalid.json');
 		await writeFile(filePath, '{ not json');
 
 		await expect(readJson(filePath)).rejects.toThrow();

@@ -21,7 +21,7 @@ export class Queue<T extends Value> {
 
 	public enqueue(value: T): void {
 		const newNode = new QueueNode(value);
-		if (this.isEmpty() || !this.tail) {
+		if (this.tail === null) {
 			this.head = newNode;
 			this.tail = newNode;
 		} else {
@@ -32,7 +32,7 @@ export class Queue<T extends Value> {
 	}
 
 	public dequeue(): T | undefined {
-		if (this.isEmpty() || !this.head) {
+		if (this.head === null) {
 			return;
 		}
 
@@ -88,11 +88,8 @@ export class Queue<T extends Value> {
 
 	public toArray(): T[] {
 		let node = this.head;
-		if (!node) {
-			return [];
-		}
 		const array: T[] = [];
-		while (node) {
+		while (node !== null) {
 			array.push(node.value);
 			node = node.next;
 		}

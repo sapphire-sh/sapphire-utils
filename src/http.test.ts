@@ -6,12 +6,12 @@ const fastOptions = { baseDelayMs: 1, jitterMs: 0 };
 
 const mockFetch = () => vi.spyOn(globalThis, 'fetch');
 
-describe('fetchWithRetry', () => {
-	afterEach(() => {
-		vi.useRealTimers();
-		vi.restoreAllMocks();
-	});
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
 
+describe('fetchWithRetry', () => {
 	it('returns the response without retrying when it is ok', async () => {
 		const fetchMock = mockFetch().mockResolvedValue(new Response('body', { status: 200 }));
 
@@ -105,10 +105,6 @@ describe('fetchWithRetry', () => {
 });
 
 describe('fetchJson', () => {
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
 	it('parses the response body', async () => {
 		mockFetch().mockResolvedValue(Response.json({ name: 'sapphire', count: 2 }));
 
