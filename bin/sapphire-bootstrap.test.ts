@@ -78,6 +78,19 @@ const workflowStartupFailureNotifyTemplate = readFileSync(
 	join(workflowTemplatesDirectory, 'workflow-startup-failure-notify.yml'),
 	'utf-8',
 );
+const writtenWorkflowNames = [
+	'dependabot-review-request',
+	'node-audit-fix',
+	'node-shared-config-update',
+	'node-utils-update',
+	'node-verify',
+	'pull-request-rebase',
+];
+const formatStartupFailureNotifyWorkflow = (watchedNames: string[]) =>
+	workflowStartupFailureNotifyTemplate.replace(
+		'    workflows:\n',
+		() => `    workflows:\n${watchedNames.map((name) => `      - ${name}\n`).join('')}`,
+	);
 const pullRequestRebaseTemplate = readFileSync(join(workflowTemplatesDirectory, 'pull-request-rebase.yml'), 'utf-8');
 const prettierignoreTemplate = readFileSync(
 	fileURLToPath(new URL('../templates/prettierignore.template', import.meta.url)),
@@ -1266,68 +1279,92 @@ describe('sapphire-bootstrap', () => {
 		expect(output).toContain(`wrote ${nodeAuditFixWorkflowPath}`);
 	});
 
-	it('watches the name: of every other workflow template from the startup failure notify workflow', () => {
-		const otherNames = readdirSync(workflowTemplatesDirectory)
-			.filter((name) => name !== 'workflow-startup-failure-notify.yml')
-			.map((name) => /^name: (.*)$/m.exec(readFileSync(join(workflowTemplatesDirectory, name), 'utf-8'))?.[1]);
-		const [, watchedBlock] = /^ {4}workflows:\n((?: {6}- .*\n)*)/m.exec(workflowStartupFailureNotifyTemplate) ?? [];
-		const watchedNames = watchedBlock
-			.split('\n')
-			.filter((line) => line !== '')
-			.map((line) => line.slice('      - '.length));
-
-		expect(watchedNames.toSorted((a, b) => (a < b ? -1 : Number(a > b)))).toEqual(
-			otherNames.toSorted((a, b) => (String(a) < String(b) ? -1 : Number(String(a) > String(b)))),
-		);
-	});
-
-	it('adds npm-publish to the startup failure notify workflow when the project has its own npm-publish workflow', () => {
-		const project = createProject();
-		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
-
-		runBootstrap(project);
+	it('watches only the names of the workflows it writes when the project has no other workflow', () => {
+		const { project } = emptyProject;
 
 		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate.replace('    types:\n', '      - npm-publish\n    types:\n'),
+			formatStartupFailureNotifyWorkflow(writtenWorkflowNames.map((name) => `'${name}'`)),
 		);
 	});
 
-	it('adds npm-publish to the startup failure notify workflow in @sapphire-sh/utils itself', () => {
-		const project = createProject();
-		writeFixture(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
-		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
-
-		runBootstrap(project);
-
-		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate.replace('    types:\n', '      - npm-publish\n    types:\n'),
-		);
-	});
-
-	it('adds Publish Cloudflare Workers to the startup failure notify workflow when the project has its own cloudflare-workers-publish workflow', () => {
+	it("watches the names of the project's own workflows in sorted order and writes the same list on a second run", () => {
 		const project = createProject();
 		writeFixture(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
+		writeFixture(join(project, '.github', 'workflows', 'deploy.yaml'), 'name: zeta\n');
+		const expected = formatStartupFailureNotifyWorkflow([
+			"'Publish Cloudflare Workers'",
+			...writtenWorkflowNames.map((name) => `'${name}'`),
+			"'zeta'",
+		]);
+
+		runBootstrap(project);
+		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(expected);
+
+		runBootstrap(project);
+		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(expected);
+	});
+
+	it('watches neither the former name of a workflow it overwrites nor the name of one it removes', () => {
+		const project = createProject();
+		writeFixture(join(project, nodeAuditFixWorkflowPath), 'name: former-name\n');
+		writeFixture(join(project, utilsUpdateWorkflowPath), 'name: utils-update\n');
 
 		runBootstrap(project);
 
 		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate.replace('    types:\n', '      - Publish Cloudflare Workers\n    types:\n'),
+			formatStartupFailureNotifyWorkflow(writtenWorkflowNames.map((name) => `'${name}'`)),
 		);
 	});
 
-	it('adds Publish Cloudflare Workers after npm-publish when the project has both workflows', () => {
+	it.each([
+		['a plain name before a comment', 'name: A # comment\n', "'A'"],
+		['a single-quoted name', "name: 'A: it''s' # comment\n", '"A: it\'s"'],
+		['a double-quoted name', 'name: "A \\"B\\" # C"\n', String.raw`'A "B" # C'`],
+		['a name with glob characters', 'name: A *?+![x]\\\n', String.raw`'A \*\?\+\!\[x\]\\'`],
+		['a name with a glob character and a single quote', "name: A's C++\n", String.raw`"A's C\\+\\+"`],
+		['a name in a file with CRLF line endings', 'name: A\r\non: push\r\n', "'A'"],
+	])('watches %s', (_, content, expected) => {
 		const project = createProject();
-		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
-		writeFixture(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
+		writeFixture(join(project, '.github', 'workflows', 'own.yml'), content);
 
 		runBootstrap(project);
 
 		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate.replace(
-				'    types:\n',
-				'      - npm-publish\n      - Publish Cloudflare Workers\n    types:\n',
-			),
+			formatStartupFailureNotifyWorkflow([expected, ...writtenWorkflowNames.map((name) => `'${name}'`)]),
 		);
+	});
+
+	it.each([
+		['no name:', 'on: push\njobs:\n  build:\n    name: job\n'],
+		['an empty name:', 'name:\non: push\n'],
+	])('watches the path of a workflow that has %s', (_, content) => {
+		const project = createProject();
+		writeFixture(join(project, '.github', 'workflows', 'own.yml'), content);
+
+		runBootstrap(project);
+
+		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
+			formatStartupFailureNotifyWorkflow([
+				"'.github/workflows/own.yml'",
+				...writtenWorkflowNames.map((name) => `'${name}'`),
+			]),
+		);
+	});
+
+	it('exits with an error and writes no file when the name: of a workflow is a block value', () => {
+		const project = createProject();
+		const ownWorkflowPath = join('.github', 'workflows', 'own.yml');
+		writeFixture(join(project, ownWorkflowPath), 'name: >-\n  own\n');
+
+		const result = spawnBootstrap(project);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toBe(`error: ${ownWorkflowPath} has a name: that is not a one-line string\n`);
+		expect(readdirSync(project, { recursive: true })).toEqual([
+			'.github',
+			join('.github', 'workflows'),
+			ownWorkflowPath,
+		]);
 	});
 
 	it('copies the pull request rebase workflow when the target does not have one', () => {
@@ -1447,19 +1484,19 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('exits with an error when the startup failure notify template has no types: line', () => {
+	it('exits with an error and writes no file when the startup failure notify template has no workflows: line', () => {
 		const templatesDirectory = copyTemplates(workflowStartupFailureNotifyWorkflowPath, (content) =>
-			content.replace('    types:\n      - completed\n', ''),
+			content.replace('    workflows:\n', ''),
 		);
 		const project = createProject();
-		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
 
 		const result = runBootstrapWithTemplates(project, templatesDirectory);
 
 		expect(result.status).toBe(1);
 		expect(result.stderr).toBe(
-			`error: ${workflowStartupFailureNotifyWorkflowPath} template has no types: line to add npm-publish before\n`,
+			`error: ${workflowStartupFailureNotifyWorkflowPath} template has no workflows: line to list the watched names under\n`,
 		);
+		expect(readdirSync(project)).toEqual([]);
 	});
 
 	it('exits with an error when the dependabot template has no npm entry with directory: /', () => {

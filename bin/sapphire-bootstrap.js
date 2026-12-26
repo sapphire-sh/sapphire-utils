@@ -24,6 +24,7 @@ const branchesListPattern = /^ {2}push:\n {4}branches:\n(?: {6}- .*\n)*/m;
 const entryKeys = new Set(['push', 'with']);
 const pushKeys = new Set(['paths', 'paths-ignore']);
 const npmPublishPath = join(workflowsDir, 'npm-publish.yml');
+const startupFailureNotifyPath = join(workflowsDir, 'workflow-startup-failure-notify.yml');
 
 // Keyed by template name. A template without an entry is written to every project as it is.
 // - skippedInSelf: not written to @sapphire-sh/utils itself
@@ -31,7 +32,6 @@ const npmPublishPath = join(workflowsDir, 'npm-publish.yml');
 // - excludedByFile, excludedByEntry: not written when the project has it
 // - requiresAssets: its entry in sapphire-workflows.json has to set with.assets
 // - codeOwnerWithKey: the with: key that takes the CODEOWNERS users
-// - watchedWorkflows: workflow names added to its workflows: list, by the file that has to exist
 const workflowRules = new Map([
 	['dependabot-review-request', { codeOwnerWithKey: 'reviewers' }],
 	['desktop-publish', { requiresEntry: true, requiresAssets: true }],
@@ -42,15 +42,6 @@ const workflowRules = new Map([
 	['node-utils-update', { skippedInSelf: true, codeOwnerWithKey: 'assignee' }],
 	['node-verify', { skippedInSelf: true, excludedByFile: npmPublishPath, excludedByEntry: 'userscript-publish' }],
 	['userscript-publish', { requiresEntry: true, requiresAssets: true }],
-	[
-		'workflow-startup-failure-notify',
-		{
-			watchedWorkflows: [
-				[npmPublishPath, 'npm-publish'],
-				[join(workflowsDir, 'cloudflare-workers-publish.yml'), 'Publish Cloudflare Workers'],
-			],
-		},
-	],
 ]);
 
 const sectioned = new Set(['.gitignore', '.prettierignore']);
@@ -245,21 +236,10 @@ const createWorkflowContent = (outputName, template) => {
 	const values = workflowValues[name];
 	let content = values === undefined ? template : applyWorkflowValues(outputName, template, values);
 
-	const { codeOwnerWithKey, watchedWorkflows = [] } = workflowRules.get(name) ?? {};
+	const { codeOwnerWithKey } = workflowRules.get(name) ?? {};
 
 	if (codeOwnerWithKey !== undefined && codeOwnerUsers.length > 0) {
 		content = appendWithLines(content, [[codeOwnerWithKey, codeOwnerUsers.join(' ')]]);
-	}
-
-	for (const [watchedPath, watchedName] of watchedWorkflows) {
-		if (existsSync(join(cwd, watchedPath))) {
-			content = replaceOrFail(
-				content,
-				'    types:\n',
-				`      - ${watchedName}\n    types:\n`,
-				`${outputName} template has no types: line to add ${watchedName} before`,
-			);
-		}
 	}
 
 	warnUnlistedCallerValues(outputName, content, values?.with !== undefined);
@@ -565,8 +545,75 @@ const createContent = (outputName, template) => {
 	return sectioned.has(outputName) ? createSectionedContent(outputName, template) : template;
 };
 
+const parseYamlString = (value) => {
+	const [singleQuoted] = /^'(?:[^']|'')*'/.exec(value) ?? [];
+
+	if (singleQuoted !== undefined) {
+		return singleQuoted.slice(1, -1).replaceAll("''", "'");
+	}
+
+	const [doubleQuoted] = /^"(?:[^"\\]|\\["\\/bfnrt]|\\u[\da-fA-F]{4})*"/.exec(value) ?? [];
+
+	if (doubleQuoted !== undefined) {
+		return JSON.parse(doubleQuoted);
+	}
+
+	// A plain value cannot open with one of these characters: they start a quoted, block or flow value, an alias or a tag.
+	return /^['"|>&*!%@`{[]/.test(value) ? null : value.replace(/(?:^|[ \t]+)#.*$/, '');
+};
+
+// GitHub shows a workflow that has no name by its path.
+const readWorkflowName = (path, content) => {
+	const [, value = ''] = /^name:[ \t]+(.*)$/m.exec(content) ?? [];
+	const name = parseYamlString(value.trim());
+
+	if (name === null) {
+		fail(`${path} has a name: that is not a one-line string`);
+	}
+
+	return name === '' ? path : name;
+};
+
+const workflowFilePattern = /\.ya?ml$/;
+
+const readExistingWorkflows = () => {
+	const directory = join(cwd, workflowsDir);
+
+	if (existsSync(directory) === false) {
+		return [];
+	}
+
+	return readdirSync(directory, { withFileTypes: true })
+		.filter((entry) => entry.isFile() && workflowFilePattern.test(entry.name))
+		.map((entry) => join(workflowsDir, entry.name))
+		.filter((path) => obsoleteFiles.has(path) === false)
+		.map((path) => [path, readFileSync(join(cwd, path), 'utf-8')]);
+};
+
+// The workflows: list takes glob patterns, so a name is matched literally only with its special characters escaped.
+const escapeGlobPattern = (name) => name.replaceAll(/[*?+![\]\\]/g, String.raw`\$&`);
+
+const addWatchedWorkflows = (template, workflows) => {
+	const watchedNames = new Set(
+		[...workflows]
+			.filter(([path]) => path !== startupFailureNotifyPath)
+			.map(([path, content]) => readWorkflowName(path, content)),
+	);
+	const watchedLines = [...watchedNames]
+		.toSorted(compareStrings)
+		.map((name) => `      - ${formatYamlValue(escapeGlobPattern(name))}\n`)
+		.join('');
+
+	return replaceOrFail(
+		template,
+		'    workflows:\n',
+		(workflowsLine) => `${workflowsLine}${watchedLines}`,
+		`${startupFailureNotifyPath} template has no workflows: line to list the watched names under`,
+	);
+};
+
 // Every content is created before the first write, so a run that fails on one leaves no file changed.
-const outputs = newCodeOwner === null ? [] : [[codeOwnersPath, `* @${newCodeOwner}\n`]];
+const outputs = new Map(newCodeOwner === null ? [] : [[codeOwnersPath, `* @${newCodeOwner}\n`]]);
 
 for (const relativePath of collectTemplates(templatesDir, '')) {
 	const outputName = renameMap.get(relativePath) ?? relativePath;
@@ -586,8 +633,17 @@ for (const relativePath of collectTemplates(templatesDir, '')) {
 		continue;
 	}
 
-	outputs.push([outputName, createContent(outputName, readFileSync(join(templatesDir, relativePath), 'utf-8'))]);
+	outputs.set(outputName, createContent(outputName, readFileSync(join(templatesDir, relativePath), 'utf-8')));
 }
+
+const writtenWorkflows = [...outputs].filter(([outputName]) => dirname(outputName) === workflowsDir);
+outputs.set(
+	startupFailureNotifyPath,
+	addWatchedWorkflows(
+		outputs.get(startupFailureNotifyPath),
+		new Map([...readExistingWorkflows(), ...writtenWorkflows]),
+	),
+);
 
 const updatedManifestContent = createUpdatedManifestContent();
 
