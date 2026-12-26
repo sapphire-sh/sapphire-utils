@@ -13,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 const scriptPath = fileURLToPath(new URL('sapphire-bootstrap.js', import.meta.url));
 const nodeSharedConfigUpdateWorkflowPath = join('.github', 'workflows', 'node-shared-config-update.yml');
@@ -78,6 +78,7 @@ const workflowStartupFailureNotifyTemplate = readFileSync(
 	join(workflowTemplatesDirectory, 'workflow-startup-failure-notify.yml'),
 	'utf-8',
 );
+const pullRequestRebaseTemplate = readFileSync(join(workflowTemplatesDirectory, 'pull-request-rebase.yml'), 'utf-8');
 const prettierignoreTemplate = readFileSync(
 	fileURLToPath(new URL('../templates/prettierignore.template', import.meta.url)),
 	'utf-8',
@@ -106,9 +107,32 @@ const runBootstrap = (cwd: string) => execFileSync(process.execPath, [scriptPath
 
 const spawnBootstrap = (cwd: string) => spawnSync(process.execPath, [scriptPath], { cwd, encoding: 'utf-8' });
 
+// Bootstraps once for every case that only reads the result.
+const bootstrapOnce = (prepare: (project: string) => void) => {
+	const result = { project: '', output: '' };
+	beforeAll(() => {
+		result.project = mkdtempSync(join(tmpdir(), 'sapphire-bootstrap-'));
+		prepare(result.project);
+		result.output = runBootstrap(result.project);
+	});
+	afterAll(() => {
+		rmSync(result.project, { recursive: true, force: true });
+	});
+	return result;
+};
+
+const writeFixture = (filepath: string, content: string) => {
+	mkdirSync(dirname(filepath), { recursive: true });
+	writeFileSync(filepath, content);
+};
+
+const trackFiles = (project: string) => {
+	execFileSync('git', ['init', '-q'], { cwd: project });
+	execFileSync('git', ['add', '.'], { cwd: project });
+};
+
 const writeWorkflowValues = (project: string, values: Record<string, unknown>) => {
-	mkdirSync(join(project, '.github'), { recursive: true });
-	writeFileSync(join(project, workflowValuesPath), JSON.stringify(values));
+	writeFixture(join(project, workflowValuesPath), JSON.stringify(values));
 };
 
 const readWarnings = (output: string) => output.split('\n').filter((line) => line.startsWith('warning: '));
@@ -117,7 +141,7 @@ const copyTemplates = (relativePath: string, edit: (content: string) => string) 
 	const templatesDirectory = createProject();
 	cpSync(fileURLToPath(new URL('../templates', import.meta.url)), templatesDirectory, { recursive: true });
 	const filepath = join(templatesDirectory, relativePath);
-	writeFileSync(filepath, edit(readFileSync(filepath, 'utf-8')));
+	writeFixture(filepath, edit(readFileSync(filepath, 'utf-8')));
 	return templatesDirectory;
 };
 
@@ -135,10 +159,27 @@ afterEach(() => {
 });
 
 describe('sapphire-bootstrap', () => {
-	it('copies the node shared config update workflow when the target does not have one', () => {
-		const project = createProject();
+	const emptyProject = bootstrapOnce(() => {});
+	const dockerProject = bootstrapOnce((project) => {
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
+	});
+	const utilsProject = bootstrapOnce((project) => {
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
+	});
+	const ownedProject = bootstrapOnce((project) => {
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
+	});
+	const userscriptProject = bootstrapOnce((project) => {
+		writeWorkflowValues(project, { 'userscript-publish': { with: { assets: 'dist/*.user.js' } } });
+	});
+	const desktopProject = bootstrapOnce((project) => {
+		writeWorkflowValues(project, {
+			'desktop-publish': { with: { assets: 'src-tauri/target/release/bundle/dmg/*.dmg' } },
+		});
+	});
 
-		const output = runBootstrap(project);
+	it('copies the node shared config update workflow when the target does not have one', () => {
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`wrote ${nodeSharedConfigUpdateWorkflowPath}`);
 		expect(readFileSync(join(project, nodeSharedConfigUpdateWorkflowPath), 'utf-8')).toBe(
@@ -147,9 +188,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('triggers the node shared config update workflow on package.json pushes to main', () => {
-		const project = createProject();
-
-		runBootstrap(project);
+		const { project } = emptyProject;
 
 		expect(readFileSync(join(project, nodeSharedConfigUpdateWorkflowPath), 'utf-8')).toContain(
 			[
@@ -169,8 +208,7 @@ describe('sapphire-bootstrap', () => {
 		const project = createProject();
 		const existing =
 			'name: node-shared-config-update\n\njobs:\n  update:\n    with:\n      rebuild_packages: example-package\n';
-		mkdirSync(join(project, dirname(nodeSharedConfigUpdateWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, nodeSharedConfigUpdateWorkflowPath), existing);
+		writeFixture(join(project, nodeSharedConfigUpdateWorkflowPath), existing);
 
 		const output = runBootstrap(project);
 
@@ -182,48 +220,22 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('skips the node shared config update workflow when the target is utils itself', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
-
-		const output = runBootstrap(project);
+		const { output, project } = utilsProject;
 
 		expect(output).toContain(`skipped ${nodeSharedConfigUpdateWorkflowPath}`);
 		expect(existsSync(join(project, nodeSharedConfigUpdateWorkflowPath))).toBe(false);
 	});
 
-	it('copies the weekly node utils update workflow with manual dispatch, permissions and token', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+	it('copies the node utils update workflow when the target does not have one', () => {
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`wrote ${nodeUtilsUpdateWorkflowPath}`);
-		expect(readFileSync(join(project, nodeUtilsUpdateWorkflowPath), 'utf-8')).toBe(
-			[
-				'name: node-utils-update',
-				'',
-				'on:',
-				'  schedule:',
-				"    - cron: '0 0 * * 0'",
-				'  workflow_dispatch:',
-				'',
-				'jobs:',
-				'  update:',
-				'    uses: sapphire-sh/github-actions/.github/workflows/node-sapphire-package-update-template.yml@main',
-				'    permissions:',
-				'      contents: write',
-				'      issues: write',
-				'      pull-requests: write',
-				'    secrets:',
-				'      PULL_REQUEST_TOKEN: ${{ secrets.PULL_REQUEST_TOKEN }}',
-				'',
-			].join('\n'),
-		);
+		expect(readFileSync(join(project, nodeUtilsUpdateWorkflowPath), 'utf-8')).toBe(nodeUtilsUpdateTemplate);
 	});
 
 	it('overwrites an existing node utils update workflow with the template', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(nodeUtilsUpdateWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, nodeUtilsUpdateWorkflowPath), 'name: node-utils-update\n');
+		writeFixture(join(project, nodeUtilsUpdateWorkflowPath), 'name: node-utils-update\n');
 
 		const output = runBootstrap(project);
 
@@ -232,10 +244,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('skips the node utils update workflow when the target is utils itself', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
-
-		const output = runBootstrap(project);
+		const { output, project } = utilsProject;
 
 		expect(output).toContain(`skipped ${nodeUtilsUpdateWorkflowPath}`);
 		expect(existsSync(join(project, nodeUtilsUpdateWorkflowPath))).toBe(false);
@@ -257,47 +266,20 @@ describe('sapphire-bootstrap', () => {
 
 	it('writes the node-ui-update when a tracked package.json depends on @sapphire-sh/ui', () => {
 		const project = createProject();
-		mkdirSync(join(project, 'packages', 'web'), { recursive: true });
-		writeFileSync(
+		writeFixture(
 			join(project, 'packages', 'web', 'package.json'),
 			JSON.stringify({ name: 'web', devDependencies: { '@sapphire-sh/ui': '^0.14.0' } }),
 		);
-		execFileSync('git', ['init'], { cwd: project });
-		execFileSync('git', ['add', '.'], { cwd: project });
+		trackFiles(project);
 
 		const output = runBootstrap(project);
 
 		expect(output).toContain(`wrote ${nodeUiUpdateWorkflowPath}`);
-		expect(readFileSync(join(project, nodeUiUpdateWorkflowPath), 'utf-8')).toBe(
-			[
-				'name: node-ui-update',
-				'',
-				'on:',
-				'  schedule:',
-				"    - cron: '0 0 * * 0'",
-				'  workflow_dispatch:',
-				'',
-				'jobs:',
-				'  update:',
-				'    uses: sapphire-sh/github-actions/.github/workflows/node-sapphire-package-update-template.yml@main',
-				'    permissions:',
-				'      contents: write',
-				'      issues: write',
-				'      pull-requests: write',
-				'    secrets:',
-				'      PULL_REQUEST_TOKEN: ${{ secrets.PULL_REQUEST_TOKEN }}',
-				'    with:',
-				"      package_name: '@sapphire-sh/ui'",
-				'      branch_name: chore/sapphire-ui',
-				'',
-			].join('\n'),
-		);
+		expect(readFileSync(join(project, nodeUiUpdateWorkflowPath), 'utf-8')).toBe(nodeUiUpdateTemplate);
 	});
 
 	it('skips the node-ui-update when no package.json depends on @sapphire-sh/ui', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`skipped ${nodeUiUpdateWorkflowPath}`);
 		expect(existsSync(join(project, nodeUiUpdateWorkflowPath))).toBe(false);
@@ -306,9 +288,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('appends the CODEOWNERS user to the node-ui-update as assignee', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
-		writeFileSync(
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(
 			join(project, 'package.json'),
 			JSON.stringify({ name: 'example', dependencies: { '@sapphire-sh/ui': '^0.14.0' } }),
 		);
@@ -321,49 +302,15 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('copies the dependabot config when the target does not have one', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`wrote ${dependabotConfigPath}`);
 		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(dependabotTemplate);
 	});
 
-	it('ignores the @sapphire-sh packages and ts-loader major updates in the npm entry', () => {
-		const project = createProject();
-
-		runBootstrap(project);
-
-		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(
-			[
-				'version: 2',
-				'updates:',
-				'  - package-ecosystem: npm',
-				'    directory: /',
-				'    schedule:',
-				'      interval: weekly',
-				'    groups:',
-				'      dependencies:',
-				'        patterns:',
-				"          - '*'",
-				'    ignore:',
-				"      - dependency-name: '@sapphire-sh/utils'",
-				"      - dependency-name: '@sapphire-sh/ui'",
-				"      - dependency-name: 'ts-loader'",
-				'        update-types:',
-				"          - 'version-update:semver-major'",
-				'  - package-ecosystem: github-actions',
-				'    directory: /',
-				'    schedule:',
-				'      interval: weekly',
-				'',
-			].join('\n'),
-		);
-	});
-
 	it('writes the dependabot config unchanged when only the root has a package.json', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
 
 		const output = runBootstrap(project);
 
@@ -373,11 +320,9 @@ describe('sapphire-bootstrap', () => {
 
 	it('lists the root and every subdirectory with a package.json as the npm directories', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
-		mkdirSync(join(project, 'apps', 'web'), { recursive: true });
-		writeFileSync(join(project, 'apps', 'web', 'package.json'), JSON.stringify({ name: 'web' }));
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'apps', 'web', 'package.json'), JSON.stringify({ name: 'web' }));
 
 		runBootstrap(project);
 
@@ -391,11 +336,9 @@ describe('sapphire-bootstrap', () => {
 
 	it('leaves package.json files under node_modules out of the npm directories', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		mkdirSync(join(project, 'node_modules', 'dependency'), { recursive: true });
-		writeFileSync(join(project, 'node_modules', 'dependency', 'package.json'), JSON.stringify({ name: 'dependency' }));
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'node_modules', 'dependency', 'package.json'), JSON.stringify({ name: 'dependency' }));
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
 
 		runBootstrap(project);
 
@@ -409,9 +352,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('leaves a symlinked directory out of the npm directories', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
 		symlinkSync(join(project, 'packages', 'core'), join(project, 'linked'));
 
 		runBootstrap(project);
@@ -426,14 +368,11 @@ describe('sapphire-bootstrap', () => {
 
 	it('lists only the git-tracked package.json directories when the target is a git repository', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		writeFileSync(join(project, '.gitignore'), 'lib/\n');
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
-		mkdirSync(join(project, 'lib', 'cjs'), { recursive: true });
-		writeFileSync(join(project, 'lib', 'cjs', 'package.json'), JSON.stringify({ type: 'commonjs' }));
-		execFileSync('git', ['init'], { cwd: project });
-		execFileSync('git', ['add', '.'], { cwd: project });
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, '.gitignore'), 'lib/\n');
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'lib', 'cjs', 'package.json'), JSON.stringify({ type: 'commonjs' }));
+		trackFiles(project);
 
 		runBootstrap(project);
 
@@ -447,12 +386,10 @@ describe('sapphire-bootstrap', () => {
 
 	it('leaves a symlinked directory out of the npm directories when the target is a git repository', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
 		symlinkSync(join(project, 'packages', 'core'), join(project, 'linked'));
-		execFileSync('git', ['init'], { cwd: project });
-		execFileSync('git', ['add', '.'], { cwd: project });
+		trackFiles(project);
 
 		runBootstrap(project);
 
@@ -466,11 +403,9 @@ describe('sapphire-bootstrap', () => {
 
 	it('lists a git-tracked package.json directory whose name has non-ASCII characters', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		mkdirSync(join(project, 'packages', '한글'), { recursive: true });
-		writeFileSync(join(project, 'packages', '한글', 'package.json'), JSON.stringify({ name: 'korean' }));
-		execFileSync('git', ['init'], { cwd: project });
-		execFileSync('git', ['add', '.'], { cwd: project });
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'packages', '한글', 'package.json'), JSON.stringify({ name: 'korean' }));
+		trackFiles(project);
 
 		runBootstrap(project);
 
@@ -518,8 +453,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('keeps the existing CODEOWNERS content', () => {
 		const project = createProjectWithOrigin('https://github.com/example-user/example-repo.git');
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @other-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @other-user\n');
 
 		runBootstrap(project);
 
@@ -527,21 +461,15 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the dependabot config unchanged when the repository owner cannot be read', () => {
-		const project = createProject();
-
-		runBootstrap(project);
+		const { project } = emptyProject;
 
 		expect(existsSync(join(project, codeOwnersPath))).toBe(false);
 		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(dependabotTemplate);
 	});
 
 	it('assigns the CODEOWNERS default owner to every dependabot update entry', () => {
-		const project = createProject();
+		const { project } = ownedProject;
 		const assigneeBlock = "    assignees:\n      - 'example-user'\n";
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
-
-		runBootstrap(project);
 
 		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(
 			`${dependabotTemplate.replace(
@@ -551,52 +479,12 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('writes the CODEOWNERS assignees after the npm ignore block', () => {
-		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
-
-		runBootstrap(project);
-
-		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(
-			[
-				'version: 2',
-				'updates:',
-				'  - package-ecosystem: npm',
-				'    directory: /',
-				'    schedule:',
-				'      interval: weekly',
-				'    groups:',
-				'      dependencies:',
-				'        patterns:',
-				"          - '*'",
-				'    ignore:',
-				"      - dependency-name: '@sapphire-sh/utils'",
-				"      - dependency-name: '@sapphire-sh/ui'",
-				"      - dependency-name: 'ts-loader'",
-				'        update-types:',
-				"          - 'version-update:semver-major'",
-				'    assignees:',
-				"      - 'example-user'",
-				'  - package-ecosystem: github-actions',
-				'    directory: /',
-				'    schedule:',
-				'      interval: weekly',
-				'    assignees:',
-				"      - 'example-user'",
-				'',
-			].join('\n'),
-		);
-	});
-
 	it('writes the npm directories and the CODEOWNERS assignees together', () => {
 		const project = createProject();
 		const assigneeBlock = "    assignees:\n      - 'example-user'\n";
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
 
 		runBootstrap(project);
 
@@ -616,8 +504,7 @@ describe('sapphire-bootstrap', () => {
 	it('takes only the user owners on the last * line of CODEOWNERS as assignees', () => {
 		const project = createProject();
 		const assigneeBlock = "    assignees:\n      - 'example-user'\n      - 'second-user'\n";
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(
+		writeFixture(
 			join(project, codeOwnersPath),
 			[
 				'# Default owners',
@@ -641,8 +528,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('writes the dependabot config unchanged when the CODEOWNERS * line has only team and email owners', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-org/example-team owner@example.com\n');
+		writeFixture(join(project, codeOwnersPath), '* @example-org/example-team owner@example.com\n');
 
 		runBootstrap(project);
 
@@ -650,9 +536,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the dependabot review request workflow unchanged when the target has no CODEOWNERS', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`wrote ${dependabotReviewRequestWorkflowPath}`);
 		expect(readFileSync(join(project, dependabotReviewRequestWorkflowPath), 'utf-8')).toBe(
@@ -661,11 +545,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('passes the CODEOWNERS default owner as the dependabot review request reviewers', () => {
-		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
-
-		runBootstrap(project);
+		const { project } = ownedProject;
 
 		expect(readFileSync(join(project, dependabotReviewRequestWorkflowPath), 'utf-8')).toBe(
 			`${dependabotReviewRequestTemplate}    with:\n      reviewers: 'example-user'\n`,
@@ -674,8 +554,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('joins the users on the last CODEOWNERS * line with a space as the reviewers value', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @first-user @second-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @first-user @second-user\n');
 
 		runBootstrap(project);
 
@@ -686,8 +565,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('writes the reviewers line after the dependabot-review-request values from .github/sapphire-workflows.json', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
 		writeWorkflowValues(project, { 'dependabot-review-request': { with: { runner: 'self-hosted' } } });
 
 		runBootstrap(project);
@@ -699,8 +577,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('prints no warning on a second run when the dependabot review request caller has only the reviewers line', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
 		runBootstrap(project);
 
 		const output = runBootstrap(project);
@@ -713,9 +590,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns when the dependabot review request caller has a with: value besides the reviewers line', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(dependabotReviewRequestWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
-		writeFileSync(
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(
 			join(project, dependabotReviewRequestWorkflowPath),
 			`${dependabotReviewRequestTemplate}    with:\n      runner: 'self-hosted'\n      reviewers: 'example-user'\n`,
 		);
@@ -728,9 +604,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the callers that open pull requests unchanged when the target has no CODEOWNERS', () => {
-		const project = createProject();
-
-		runBootstrap(project);
+		const { project } = emptyProject;
 
 		expect(readFileSync(join(project, nodeSharedConfigUpdateWorkflowPath), 'utf-8')).toBe(
 			nodeSharedConfigUpdateTemplate,
@@ -740,11 +614,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('passes the CODEOWNERS default owner as the assignee of the callers that open pull requests', () => {
-		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
-
-		runBootstrap(project);
+		const { project } = ownedProject;
 
 		expect(readFileSync(join(project, nodeSharedConfigUpdateWorkflowPath), 'utf-8')).toBe(
 			`${nodeSharedConfigUpdateTemplate}    with:\n      assignee: 'example-user'\n`,
@@ -759,8 +629,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('joins the users on the last CODEOWNERS * line with a space as the assignee value', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @first-user @second-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @first-user @second-user\n');
 
 		runBootstrap(project);
 
@@ -771,8 +640,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('writes the assignee line after the node-audit-fix values from .github/sapphire-workflows.json', () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
 		writeWorkflowValues(project, { 'node-audit-fix': { with: { run_tests: true } } });
 
 		runBootstrap(project);
@@ -783,19 +651,15 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('copies the node audit fix workflow when the target does not have one', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`wrote ${nodeAuditFixWorkflowPath}`);
-		expect(readFileSync(join(project, nodeAuditFixWorkflowPath), 'utf-8')).toContain('node-audit-fix-template.yml');
+		expect(readFileSync(join(project, nodeAuditFixWorkflowPath), 'utf-8')).toBe(nodeAuditFixTemplate);
 	});
 
 	it('passes PULL_REQUEST_TOKEN from the callers that open pull requests', () => {
-		const project = createProject();
+		const { project } = emptyProject;
 		const secretsBlock = '    secrets:\n      PULL_REQUEST_TOKEN: ${{ secrets.PULL_REQUEST_TOKEN }}\n';
-
-		runBootstrap(project);
 
 		for (const workflowPath of [
 			nodeSharedConfigUpdateWorkflowPath,
@@ -810,8 +674,7 @@ describe('sapphire-bootstrap', () => {
 	it('overwrites an existing node audit fix workflow with the template', () => {
 		const project = createProject();
 		const existing = 'name: node-audit-fix\n\njobs:\n  fix:\n    with:\n      rebuild_packages: example-package\n';
-		mkdirSync(join(project, dirname(nodeAuditFixWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, nodeAuditFixWorkflowPath), existing);
+		writeFixture(join(project, nodeAuditFixWorkflowPath), existing);
 
 		const output = runBootstrap(project);
 
@@ -847,12 +710,11 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns and overwrites when an existing caller has with: values the JSON file lacks', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(nodeSharedConfigUpdateWorkflowPath)), { recursive: true });
-		writeFileSync(
+		writeFixture(
 			join(project, nodeSharedConfigUpdateWorkflowPath),
 			'name: node-shared-config-update\n\njobs:\n  update:\n    with:\n      rebuild_packages: example-package\n',
 		);
-		writeFileSync(join(project, nodeAuditFixWorkflowPath), 'name: node-audit-fix\n\njobs:\n  fix:\n');
+		writeFixture(join(project, nodeAuditFixWorkflowPath), 'name: node-audit-fix\n\njobs:\n  fix:\n');
 
 		const output = runBootstrap(project);
 
@@ -867,8 +729,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns when an existing caller saved with CRLF line endings has with: values the JSON file lacks', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(nodeSharedConfigUpdateWorkflowPath)), { recursive: true });
-		writeFileSync(
+		writeFixture(
 			join(project, nodeSharedConfigUpdateWorkflowPath),
 			'name: node-shared-config-update\r\n\r\njobs:\r\n  update:\r\n    with:\r\n      rebuild_packages: example-package\r\n',
 		);
@@ -882,7 +743,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('prints no warning on a second run when every caller has only the with: lines of its template', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		runBootstrap(project);
 
 		const output = runBootstrap(project);
@@ -892,9 +753,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns when an existing caller has a with: line besides the lines of its template', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, dockerPublishWorkflowPath), `${dockerPublishTemplate}      platforms: 'linux/arm64'\n`);
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, dockerPublishWorkflowPath), `${dockerPublishTemplate}      platforms: 'linux/arm64'\n`);
 
 		const output = runBootstrap(project);
 
@@ -905,12 +765,11 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns about with: values the JSON file lacks when its entry has only push', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, {
 			'docker-publish': { push: { 'paths-ignore': ['.github/**', '**/*.md', '.vscode/**'] } },
 		});
-		writeFileSync(join(project, dockerPublishWorkflowPath), `${dockerPublishTemplate}      platforms: 'linux/arm64'\n`);
+		writeFixture(join(project, dockerPublishWorkflowPath), `${dockerPublishTemplate}      platforms: 'linux/arm64'\n`);
 
 		const output = runBootstrap(project);
 
@@ -921,8 +780,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns and keeps the file when a workflow the project does not take already exists', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, dockerPublishWorkflowPath), 'name: docker-publish\n');
+		writeFixture(join(project, dockerPublishWorkflowPath), 'name: docker-publish\n');
 
 		const output = runBootstrap(project);
 
@@ -937,8 +795,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('removes an obsolete utils update workflow from the target', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(utilsUpdateWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, utilsUpdateWorkflowPath), 'name: utils-update\n');
+		writeFixture(join(project, utilsUpdateWorkflowPath), 'name: utils-update\n');
 
 		const output = runBootstrap(project);
 
@@ -955,9 +812,8 @@ describe('sapphire-bootstrap', () => {
 		const project = createProject();
 		const npmAuditFixWorkflowPath = join('.github', 'workflows', 'npm-audit-fix.yml');
 		const sharedConfigUpdateWorkflowPath = join('.github', 'workflows', 'shared-config-update.yml');
-		mkdirSync(join(project, dirname(npmAuditFixWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, npmAuditFixWorkflowPath), 'name: npm-audit-fix\n');
-		writeFileSync(join(project, sharedConfigUpdateWorkflowPath), 'name: shared-config-update\n');
+		writeFixture(join(project, npmAuditFixWorkflowPath), 'name: npm-audit-fix\n');
+		writeFixture(join(project, sharedConfigUpdateWorkflowPath), 'name: shared-config-update\n');
 
 		const output = runBootstrap(project);
 
@@ -974,39 +830,28 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('prints no removed line when the target has no obsolete workflow', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output } = emptyProject;
 
 		expect(output.split('\n').filter((line) => line.startsWith('removed '))).toEqual([]);
 		expect(output).toContain(`wrote ${nodeSharedConfigUpdateWorkflowPath}`);
 	});
 
 	it('copies the node audit fix workflow when the target is utils itself', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
-
-		const output = runBootstrap(project);
+		const { output, project } = utilsProject;
 
 		expect(output).toContain(`wrote ${nodeAuditFixWorkflowPath}`);
-		expect(readFileSync(join(project, nodeAuditFixWorkflowPath), 'utf-8')).toContain('node-audit-fix-template.yml');
+		expect(readFileSync(join(project, nodeAuditFixWorkflowPath), 'utf-8')).toBe(nodeAuditFixTemplate);
 	});
 
 	it('writes the docker publish workflow when the target has a Dockerfile', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-
-		const output = runBootstrap(project);
+		const { output, project } = dockerProject;
 
 		expect(output).toContain(`wrote ${dockerPublishWorkflowPath}`);
 		expect(readFileSync(join(project, dockerPublishWorkflowPath), 'utf-8')).toBe(dockerPublishTemplate);
 	});
 
 	it('triggers the docker publish workflow on pull requests without a branch filter', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-
-		runBootstrap(project);
+		const { project } = dockerProject;
 
 		const content = readFileSync(join(project, dockerPublishWorkflowPath), 'utf-8');
 		expect(content.slice(0, content.indexOf('\nconcurrency:'))).toBe(
@@ -1015,10 +860,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('passes actions: read, contents: read and id-token: write from the docker publish caller job', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-
-		runBootstrap(project);
+		const { project } = dockerProject;
 
 		const content = readFileSync(join(project, dockerPublishWorkflowPath), 'utf-8');
 		expect(content.slice(content.indexOf('jobs:\n'))).toBe(
@@ -1040,9 +882,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('skips the docker publish workflow when the target has no Dockerfile', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`skipped ${dockerPublishWorkflowPath}`);
 		expect(existsSync(join(project, dockerPublishWorkflowPath))).toBe(false);
@@ -1054,7 +894,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('appends the docker-publish values after the image_name line', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { with: { platforms: 'linux/arm64', run_tests: true } } });
 
 		runBootstrap(project);
@@ -1066,7 +906,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('puts the docker-publish paths-ignore values after the branches list', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, {
 			'docker-publish': {
 				push: { 'paths-ignore': ['**/*.md', 'example/**'] },
@@ -1084,50 +924,9 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('writes the default paths-ignore list after the branches list when the target has only a Dockerfile', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-
-		runBootstrap(project);
-
-		expect(readFileSync(join(project, dockerPublishWorkflowPath), 'utf-8')).toBe(
-			[
-				'name: Build and Push Docker Image',
-				'',
-				'on:',
-				'  push:',
-				'    branches:',
-				'      - main',
-				'    paths-ignore:',
-				"      - '.github/**'",
-				"      - '**/*.md'",
-				"      - '.vscode/**'",
-				'  pull_request:',
-				'  workflow_dispatch:',
-				'',
-				'concurrency:',
-				'  group: ${{ github.workflow }}-${{ github.ref }}',
-				'  cancel-in-progress: true',
-				'',
-				'jobs:',
-				'  call-shared-ci:',
-				"    if: github.actor != 'dependabot[bot]'",
-				'    uses: sapphire-sh/github-actions/.github/workflows/docker-publish-template.yml@main',
-				'    permissions:',
-				'      actions: read',
-				'      contents: read',
-				'      id-token: write',
-				'    secrets: inherit',
-				'    with:',
-				'      image_name: ${{ github.event.repository.name }}',
-				'',
-			].join('\n'),
-		);
-	});
-
 	it('replaces the default paths-ignore list with the docker-publish push.paths values', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { push: { paths: ['src/**'] } } });
 
 		runBootstrap(project);
@@ -1140,21 +939,10 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('prints no warning on a second run when the docker publish caller has the default paths-ignore list', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-		runBootstrap(project);
-
-		const output = runBootstrap(project);
-
-		expect(readWarnings(output)).toEqual([]);
-	});
-
 	it('warns when an existing docker publish caller has a paths-ignore list other than the default', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
-		writeFileSync(
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(
 			join(project, dockerPublishWorkflowPath),
 			dockerPublishTemplate.replace(
 				"    paths-ignore:\n      - '.github/**'\n      - '**/*.md'\n      - '.vscode/**'\n",
@@ -1171,7 +959,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('exits with an error when an entry has a key other than push and with', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { run_tests: true } });
 
 		const result = spawnBootstrap(project);
@@ -1185,7 +973,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('exits with an error when push has a key other than paths and paths-ignore', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { push: { branches: ['main'] } } });
 
 		const result = spawnBootstrap(project);
@@ -1208,8 +996,7 @@ describe('sapphire-bootstrap', () => {
 
 	it("exits with an error when an entry's with key is already set by CODEOWNERS", () => {
 		const project = createProject();
-		mkdirSync(join(project, '.github'), { recursive: true });
-		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
+		writeFixture(join(project, codeOwnersPath), '* @example-user\n');
 		writeWorkflowValues(project, { 'node-audit-fix': { with: { assignee: 'example-user' } } });
 
 		const result = spawnBootstrap(project);
@@ -1235,7 +1022,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('exits with an error when push sets both paths and paths-ignore', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { push: { paths: ['src/**'], 'paths-ignore': ['**/*.md'] } } });
 
 		const result = spawnBootstrap(project);
@@ -1294,10 +1081,9 @@ describe('sapphire-bootstrap', () => {
 
 	it('warns and overwrites when an existing caller has paths-ignore values the JSON file lacks', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
-		mkdirSync(join(project, dirname(dockerPublishWorkflowPath)), { recursive: true });
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { with: { platforms: 'linux/arm64' } } });
-		writeFileSync(
+		writeFixture(
 			join(project, dockerPublishWorkflowPath),
 			dockerPublishTemplate.replace('      - main\n', '      - main\n    paths-ignore:\n      - "**/*.md"\n'),
 		);
@@ -1313,10 +1099,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the userscript publish workflow with the with.assets value when the JSON file has its entry', () => {
-		const project = createProject();
-		writeWorkflowValues(project, { 'userscript-publish': { with: { assets: 'dist/*.user.js' } } });
-
-		runBootstrap(project);
+		const { project } = userscriptProject;
 
 		expect(readFileSync(join(project, userscriptPublishWorkflowPath), 'utf-8')).toBe(
 			`${userscriptPublishTemplate}    with:\n      assets: 'dist/*.user.js'\n`,
@@ -1324,10 +1107,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('passes actions: read and contents: write from the userscript publish caller job', () => {
-		const project = createProject();
-		writeWorkflowValues(project, { 'userscript-publish': { with: { assets: 'dist/*.user.js' } } });
-
-		runBootstrap(project);
+		const { project } = userscriptProject;
 
 		const content = readFileSync(join(project, userscriptPublishWorkflowPath), 'utf-8');
 		expect(content.slice(content.indexOf('jobs:\n'))).toBe(
@@ -1348,9 +1128,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('skips the userscript publish workflow when the JSON file has no userscript-publish entry', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`skipped ${userscriptPublishWorkflowPath}`);
 		expect(existsSync(join(project, userscriptPublishWorkflowPath))).toBe(false);
@@ -1368,12 +1146,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the desktop publish workflow with the with.assets value when the JSON file has its entry', () => {
-		const project = createProject();
-		writeWorkflowValues(project, {
-			'desktop-publish': { with: { assets: 'src-tauri/target/release/bundle/dmg/*.dmg' } },
-		});
-
-		runBootstrap(project);
+		const { project } = desktopProject;
 
 		expect(readFileSync(join(project, desktopPublishWorkflowPath), 'utf-8')).toBe(
 			`${desktopPublishTemplate}    with:\n      assets: 'src-tauri/target/release/bundle/dmg/*.dmg'\n`,
@@ -1381,12 +1154,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('passes actions: read and contents: write from the desktop publish caller job', () => {
-		const project = createProject();
-		writeWorkflowValues(project, {
-			'desktop-publish': { with: { assets: 'src-tauri/target/release/bundle/dmg/*.dmg' } },
-		});
-
-		runBootstrap(project);
+		const { project } = desktopProject;
 
 		const content = readFileSync(join(project, desktopPublishWorkflowPath), 'utf-8');
 		expect(content.slice(content.indexOf('jobs:\n'))).toBe(
@@ -1407,9 +1175,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('skips the desktop publish workflow when the JSON file has no desktop-publish entry', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`skipped ${desktopPublishWorkflowPath}`);
 		expect(existsSync(join(project, desktopPublishWorkflowPath))).toBe(false);
@@ -1427,19 +1193,14 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the node verify workflow when the JSON file has no userscript-publish entry', () => {
-		const project = createProject();
-
-		const output = runBootstrap(project);
+		const { output, project } = emptyProject;
 
 		expect(output).toContain(`wrote ${nodeVerifyWorkflowPath}`);
 		expect(readFileSync(join(project, nodeVerifyWorkflowPath), 'utf-8')).toBe(nodeVerifyTemplate);
 	});
 
 	it('skips the node verify workflow when the JSON file has a userscript-publish entry', () => {
-		const project = createProject();
-		writeWorkflowValues(project, { 'userscript-publish': { with: { assets: 'dist/*.user.js' } } });
-
-		const output = runBootstrap(project);
+		const { output, project } = userscriptProject;
 
 		expect(output).toContain(`skipped ${nodeVerifyWorkflowPath}`);
 		expect(existsSync(join(project, nodeVerifyWorkflowPath))).toBe(false);
@@ -1447,12 +1208,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('writes the node verify workflow when the JSON file has a desktop-publish entry', () => {
-		const project = createProject();
-		writeWorkflowValues(project, {
-			'desktop-publish': { with: { assets: 'src-tauri/target/release/bundle/dmg/*.dmg' } },
-		});
-
-		const output = runBootstrap(project);
+		const { output } = desktopProject;
 
 		expect(output).toContain(`wrote ${nodeVerifyWorkflowPath}`);
 		expect(output).toContain(`wrote ${desktopPublishWorkflowPath}`);
@@ -1460,8 +1216,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('skips the node verify workflow when the project has its own npm-publish workflow', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
+		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
 
 		const output = runBootstrap(project);
 
@@ -1471,10 +1226,7 @@ describe('sapphire-bootstrap', () => {
 	});
 
 	it('skips the node verify workflow when the target is utils itself', () => {
-		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
-
-		const output = runBootstrap(project);
+		const { output, project } = utilsProject;
 
 		expect(output).toContain(`skipped ${nodeVerifyWorkflowPath}`);
 		expect(existsSync(join(project, nodeVerifyWorkflowPath))).toBe(false);
@@ -1498,39 +1250,30 @@ describe('sapphire-bootstrap', () => {
 
 	it('adds npm-publish to the startup failure notify workflow when the project has its own npm-publish workflow', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
+		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
 
 		runBootstrap(project);
 
 		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate.replace(
-				'      - pull-request-rebase\n',
-				'      - pull-request-rebase\n      - npm-publish\n',
-			),
+			workflowStartupFailureNotifyTemplate.replace('    types:\n', '      - npm-publish\n    types:\n'),
 		);
 	});
 
 	it('adds npm-publish to the startup failure notify workflow in @sapphire-sh/utils itself', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
-		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: '@sapphire-sh/utils' }));
+		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
 
 		runBootstrap(project);
 
 		expect(readFileSync(join(project, workflowStartupFailureNotifyWorkflowPath), 'utf-8')).toBe(
-			workflowStartupFailureNotifyTemplate.replace(
-				'      - pull-request-rebase\n',
-				'      - pull-request-rebase\n      - npm-publish\n',
-			),
+			workflowStartupFailureNotifyTemplate.replace('    types:\n', '      - npm-publish\n    types:\n'),
 		);
 	});
 
 	it('adds Publish Cloudflare Workers to the startup failure notify workflow when the project has its own cloudflare-workers-publish workflow', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(cloudflareWorkersPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
+		writeFixture(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
 
 		runBootstrap(project);
 
@@ -1541,9 +1284,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('adds Publish Cloudflare Workers after npm-publish when the project has both workflows', () => {
 		const project = createProject();
-		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
-		writeFileSync(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
+		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
+		writeFixture(join(project, cloudflareWorkersPublishWorkflowPath), 'name: Publish Cloudflare Workers\n');
 
 		runBootstrap(project);
 
@@ -1555,39 +1297,37 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('writes the pull request rebase workflow that calls the shared template on issue comments and pushes to main', () => {
+	it('copies the pull request rebase workflow when the target does not have one', () => {
+		const { output, project } = emptyProject;
+
+		expect(output).toContain(`wrote ${pullRequestRebaseWorkflowPath}`);
+		expect(readFileSync(join(project, pullRequestRebaseWorkflowPath), 'utf-8')).toBe(pullRequestRebaseTemplate);
+	});
+
+	it('changes no tracked file and adds none when it runs on a copy of this repository', () => {
+		const repository = fileURLToPath(new URL('..', import.meta.url));
 		const project = createProject();
+		const trackedPaths = execFileSync('git', ['ls-files', '-z'], { cwd: repository, encoding: 'utf-8' })
+			.split('\0')
+			.filter((path) => path !== '' && existsSync(join(repository, path)));
+		for (const path of trackedPaths) {
+			cpSync(join(repository, path), join(project, path));
+		}
+		trackFiles(project);
 
 		const output = runBootstrap(project);
 
-		expect(output).toContain(`wrote ${pullRequestRebaseWorkflowPath}`);
-		expect(readFileSync(join(project, pullRequestRebaseWorkflowPath), 'utf-8')).toBe(
-			[
-				'name: pull-request-rebase',
-				'',
-				'on:',
-				'  issue_comment:',
-				'    types:',
-				'      - created',
-				'  push:',
-				'    branches:',
-				'      - main',
-				'',
-				'jobs:',
-				'  rebase:',
-				'    uses: sapphire-sh/github-actions/.github/workflows/pull-request-rebase-template.yml@main',
-				'    permissions:',
-				'      actions: write',
-				'      pull-requests: write',
-				'',
-			].join('\n'),
-		);
+		expect(output).toContain(`wrote ${dependabotConfigPath}`);
+		expect(execFileSync('git', ['diff'], { cwd: project, encoding: 'utf-8' })).toBe('');
+		expect(
+			execFileSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: project, encoding: 'utf-8' }),
+		).toBe('');
 	});
 
 	it('replaces only the marked section of an existing .prettierignore', () => {
 		const project = createProject();
 		const existing = '# @sapphire-sh/utils:start\nstale\n# @sapphire-sh/utils:end\n\nmigrations/meta\n';
-		writeFileSync(join(project, '.prettierignore'), existing);
+		writeFixture(join(project, '.prettierignore'), existing);
 
 		runBootstrap(project);
 
@@ -1598,7 +1338,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('prepends the marked section to an existing .prettierignore without markers', () => {
 		const project = createProject();
-		writeFileSync(join(project, '.prettierignore'), 'migrations/meta\n');
+		writeFixture(join(project, '.prettierignore'), 'migrations/meta\n');
 
 		runBootstrap(project);
 
@@ -1610,7 +1350,7 @@ describe('sapphire-bootstrap', () => {
 	it('exits with an error when an existing .prettierignore has only the start marker', () => {
 		const project = createProject();
 		const existing = '# @sapphire-sh/utils:start\nstale\n\nmigrations/meta\n';
-		writeFileSync(join(project, '.prettierignore'), existing);
+		writeFixture(join(project, '.prettierignore'), existing);
 
 		const result = spawnBootstrap(project);
 
@@ -1624,7 +1364,7 @@ describe('sapphire-bootstrap', () => {
 	it('exits with an error when an existing .prettierignore has only the end marker', () => {
 		const project = createProject();
 		const existing = 'stale\n# @sapphire-sh/utils:end\n\nmigrations/meta\n';
-		writeFileSync(join(project, '.prettierignore'), existing);
+		writeFixture(join(project, '.prettierignore'), existing);
 
 		const result = spawnBootstrap(project);
 
@@ -1643,7 +1383,7 @@ describe('sapphire-bootstrap', () => {
 		],
 	])('exits with an error when an existing .prettierignore has %s markers', (_, existing) => {
 		const project = createProject();
-		writeFileSync(join(project, '.prettierignore'), existing);
+		writeFixture(join(project, '.prettierignore'), existing);
 
 		const result = spawnBootstrap(project);
 
@@ -1660,7 +1400,7 @@ describe('sapphire-bootstrap', () => {
 			content.replace('    branches:\n      - main\n', ''),
 		);
 		const project = createProject();
-		writeFileSync(join(project, 'Dockerfile'), 'FROM node\n');
+		writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
 		writeWorkflowValues(project, { 'docker-publish': { push: { 'paths-ignore': ['example/**'] } } });
 
 		const result = runBootstrapWithTemplates(project, templatesDirectory);
@@ -1676,8 +1416,7 @@ describe('sapphire-bootstrap', () => {
 			content.replace('    types:\n      - completed\n', ''),
 		);
 		const project = createProject();
-		mkdirSync(join(project, dirname(npmPublishWorkflowPath)), { recursive: true });
-		writeFileSync(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
+		writeFixture(join(project, npmPublishWorkflowPath), 'name: npm-publish\n');
 
 		const result = runBootstrapWithTemplates(project, templatesDirectory);
 
@@ -1695,8 +1434,7 @@ describe('sapphire-bootstrap', () => {
 			),
 		);
 		const project = createProject();
-		mkdirSync(join(project, 'packages', 'core'), { recursive: true });
-		writeFileSync(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core' }));
 
 		const result = runBootstrapWithTemplates(project, templatesDirectory);
 
@@ -1706,8 +1444,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('adds prettier and its plugin to devDependencies when the target uses the shared prettier config', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
-		writeFileSync(
+		writeFixture(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
+		writeFixture(
 			join(project, 'package.json'),
 			`${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0' } }, null, 2)}\n`,
 		);
@@ -1733,8 +1471,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('adds only the missing prettier plugin to devDependencies', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
-		writeFileSync(
+		writeFixture(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
+		writeFixture(
 			join(project, 'package.json'),
 			`${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0', prettier: '^3.0.0' } }, null, 2)}\n`,
 		);
@@ -1760,7 +1498,7 @@ describe('sapphire-bootstrap', () => {
 	it('leaves package.json unchanged when the target does not use the shared prettier config', () => {
 		const project = createProject();
 		const existing = `${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0' } }, null, 2)}\n`;
-		writeFileSync(join(project, 'package.json'), existing);
+		writeFixture(join(project, 'package.json'), existing);
 
 		const output = runBootstrap(project);
 
@@ -1770,8 +1508,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('keeps the tab indentation of package.json when it adds devDependencies', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
-		writeFileSync(
+		writeFixture(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
+		writeFixture(
 			join(project, 'package.json'),
 			`${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0' } }, null, '\t')}\n`,
 		);
@@ -1796,17 +1534,15 @@ describe('sapphire-bootstrap', () => {
 
 	it('adds the eslint plugin overrides when a tracked package.json depends on eslint-config-next', () => {
 		const project = createProject();
-		writeFileSync(
+		writeFixture(
 			join(project, 'package.json'),
 			`${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0' } }, null, 2)}\n`,
 		);
-		mkdirSync(join(project, 'packages', 'web'), { recursive: true });
-		writeFileSync(
+		writeFixture(
 			join(project, 'packages', 'web', 'package.json'),
 			JSON.stringify({ name: 'web', devDependencies: { 'eslint-config-next': '^16.0.0' } }),
 		);
-		execFileSync('git', ['init'], { cwd: project });
-		execFileSync('git', ['add', '.'], { cwd: project });
+		trackFiles(project);
 
 		const output = runBootstrap(project);
 
@@ -1830,7 +1566,7 @@ describe('sapphire-bootstrap', () => {
 
 	it('adds only the missing eslint plugin overrides', () => {
 		const project = createProject();
-		writeFileSync(
+		writeFixture(
 			join(project, 'package.json'),
 			`${JSON.stringify(
 				{
@@ -1865,7 +1601,7 @@ describe('sapphire-bootstrap', () => {
 	it('leaves package.json unchanged when no package.json depends on eslint-config-next', () => {
 		const project = createProject();
 		const existing = `${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0' } }, null, 2)}\n`;
-		writeFileSync(join(project, 'package.json'), existing);
+		writeFixture(join(project, 'package.json'), existing);
 
 		const output = runBootstrap(project);
 
@@ -1875,8 +1611,8 @@ describe('sapphire-bootstrap', () => {
 
 	it('writes package.json once when it adds both devDependencies and overrides', () => {
 		const project = createProject();
-		writeFileSync(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
-		writeFileSync(
+		writeFixture(join(project, 'prettier.config.js'), "export { default } from '@sapphire-sh/utils/prettier';\n");
+		writeFixture(
 			join(project, 'package.json'),
 			`${JSON.stringify({ name: 'example', devDependencies: { eslint: '^10.0.0', 'eslint-config-next': '^16.0.0' } }, null, 2)}\n`,
 		);
@@ -1909,7 +1645,7 @@ describe('sapphire-bootstrap', () => {
 	it('leaves package.json unchanged when the root package.json does not depend on eslint', () => {
 		const project = createProject();
 		const existing = `${JSON.stringify({ name: 'example', devDependencies: { 'eslint-config-next': '^16.0.0' } }, null, 2)}\n`;
-		writeFileSync(join(project, 'package.json'), existing);
+		writeFixture(join(project, 'package.json'), existing);
 
 		const output = runBootstrap(project);
 
