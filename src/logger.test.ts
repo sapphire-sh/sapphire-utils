@@ -232,6 +232,50 @@ describe('logger sinks', () => {
 		expect(sink).toHaveBeenCalledTimes(1);
 	});
 
+	it('keeps the other registration of the same function when one remover is called twice', () => {
+		const sink = vi.fn();
+		const remove = addSink(sink);
+		addSink(sink);
+
+		remove();
+		remove();
+		logger.info('after removal');
+
+		expect(sink).toHaveBeenCalledTimes(1);
+	});
+
+	it('passes the entry to the remaining sinks when a sink removes itself during a call', () => {
+		const received: string[] = [];
+		const remove = addSink(({ message }) => {
+			received.push(`removed: ${message}`);
+			remove();
+		});
+		addSink(({ message }) => {
+			received.push(`remaining: ${message}`);
+		});
+
+		logger.info('first');
+		logger.info('second');
+
+		expect(received).toEqual(['removed: first', 'remaining: first', 'remaining: second']);
+	});
+
+	it('calls a sink registered during a call from the next log on', () => {
+		const received: string[] = [];
+		addSink((entry) => {
+			if (entry.message === 'first') {
+				addSink(({ message }) => {
+					received.push(message);
+				});
+			}
+		});
+
+		logger.info('first');
+		logger.info('second');
+
+		expect(received).toEqual(['second']);
+	});
+
 	it('does not call sinks for entries below the current level', () => {
 		const sink = vi.fn();
 		addSink(sink);

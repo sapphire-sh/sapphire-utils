@@ -17,7 +17,13 @@ export interface LogEntry {
 
 export type LogSink = (entry: LogEntry) => void;
 
-const sinks: LogSink[] = [];
+interface Registration {
+	sink: LogSink;
+}
+
+// Replaced on every change rather than mutated, so a log keeps iterating the list it started with
+// while a sink adds or removes a registration.
+let registrations: readonly Registration[] = [];
 
 // JSON.stringify is typed as returning string, but returns undefined for values it cannot
 // serialize, such as functions and symbols, and throws on circular structures and BigInt values.
@@ -61,15 +67,7 @@ const levelMap: Record<string, LogLevel | undefined> = {
 
 const parseLevel = (level: string): LogLevel | undefined => levelMap[level.toUpperCase()];
 
-const resolveInitialLevel = (): LogLevel => {
-	const envLevel = readEnv('LOG_LEVEL');
-	if (envLevel === undefined) {
-		return LogLevel.INFO;
-	}
-	return parseLevel(envLevel) ?? LogLevel.INFO;
-};
-
-let currentLevel: LogLevel = resolveInitialLevel();
+let currentLevel: LogLevel = parseLevel(readEnv('LOG_LEVEL') ?? '') ?? LogLevel.INFO;
 
 const log = (level: LogLevel, message: string, payload?: unknown) => {
 	if (level < currentLevel) {
@@ -91,7 +89,7 @@ const log = (level: LogLevel, message: string, payload?: unknown) => {
 		console.log(output);
 	}
 
-	for (const sink of sinks) {
+	for (const { sink } of registrations) {
 		try {
 			sink({ level, message, payload, timestamp });
 		} catch (error) {
@@ -106,12 +104,10 @@ export const logger = {
 	warn: (message: string, payload?: unknown) => log(LogLevel.WARN, message, payload),
 	error: (message: string, payload?: unknown) => log(LogLevel.ERROR, message, payload),
 	addSink: (sink: LogSink): (() => void) => {
-		sinks.push(sink);
+		const registration: Registration = { sink };
+		registrations = [...registrations, registration];
 		return () => {
-			const index = sinks.indexOf(sink);
-			if (index !== -1) {
-				sinks.splice(index, 1);
-			}
+			registrations = registrations.filter((registered) => registered !== registration);
 		};
 	},
 	setLevel: (level: LogLevel | string) => {
