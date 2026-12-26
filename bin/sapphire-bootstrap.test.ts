@@ -430,6 +430,23 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
+	it('leaves a git-tracked file whose name only ends in package.json out of the npm directories', () => {
+		const project = createProject();
+		writeFixture(join(project, 'package.json'), JSON.stringify({ name: 'example' }));
+		writeFixture(join(project, 'core', 'package.json'), JSON.stringify({ name: 'core' }));
+		writeFixture(join(project, 'fixtures', 'example-package.json'), JSON.stringify({ name: 'fixture' }));
+		trackFiles(project);
+
+		runBootstrap(project);
+
+		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(
+			dependabotTemplate.replace(
+				'  - package-ecosystem: npm\n    directory: /\n',
+				"  - package-ecosystem: npm\n    directories:\n      - '/'\n      - '/core'\n",
+			),
+		);
+	});
+
 	it('writes the repository owner to CODEOWNERS when the target has none', () => {
 		const project = createProjectWithOrigin('https://github.com/example-user/example-repo.git');
 

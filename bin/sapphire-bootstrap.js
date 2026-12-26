@@ -30,18 +30,18 @@ const startupFailureNotifyPath = join(workflowsDir, 'workflow-startup-failure-no
 // - skippedInSelf: not written to @sapphire-sh/utils itself
 // - requiredFile, requiredDependency, requiresEntry: written only when the project has it
 // - excludedByFile, excludedByEntry: not written when the project has it
-// - requiresAssets: its entry in sapphire-workflows.json has to set with.assets
+// - requiredWithKeys: the with: keys its entry in sapphire-workflows.json has to set
 // - codeOwnerWithKey: the with: key that takes the CODEOWNERS users
 const workflowRules = new Map([
 	['dependabot-review-request', { codeOwnerWithKey: 'reviewers' }],
-	['desktop-publish', { requiresEntry: true, requiresAssets: true }],
+	['desktop-publish', { requiresEntry: true, requiredWithKeys: ['assets'] }],
 	['docker-publish', { requiredFile: 'Dockerfile' }],
 	['node-audit-fix', { codeOwnerWithKey: 'assignee' }],
 	['node-shared-config-update', { skippedInSelf: true, codeOwnerWithKey: 'assignee' }],
 	['node-ui-update', { requiredDependency: '@sapphire-sh/ui', codeOwnerWithKey: 'assignee' }],
 	['node-utils-update', { skippedInSelf: true, codeOwnerWithKey: 'assignee' }],
 	['node-verify', { skippedInSelf: true, excludedByFile: npmPublishPath, excludedByEntry: 'userscript-publish' }],
-	['userscript-publish', { requiresEntry: true, requiresAssets: true }],
+	['userscript-publish', { requiresEntry: true, requiredWithKeys: ['assets'] }],
 ]);
 
 const sectioned = new Set(['.gitignore', '.prettierignore']);
@@ -63,14 +63,14 @@ const fail = (message) => {
 	process.exit(1);
 };
 
-const readJson = (relativePath) => {
-	const filepath = join(cwd, relativePath);
+const readFile = (filepath) => (existsSync(filepath) ? readFileSync(filepath, 'utf-8') : null);
 
-	if (existsSync(filepath) === false) {
+const readJson = (relativePath) => {
+	const content = readFile(join(cwd, relativePath));
+
+	if (content === null) {
 		return null;
 	}
-
-	const content = readFileSync(filepath, 'utf-8');
 
 	try {
 		return { content, value: JSON.parse(content) };
@@ -82,15 +82,10 @@ const readJson = (relativePath) => {
 const codeOwnersPath = join('.github', 'CODEOWNERS');
 
 const readCodeOwnerUsers = () => {
-	const filepath = join(cwd, codeOwnersPath);
-
-	if (existsSync(filepath) === false) {
-		return [];
-	}
-
+	const content = readFile(join(cwd, codeOwnersPath)) ?? '';
 	let assignees = [];
 
-	for (const line of readFileSync(filepath, 'utf-8').split('\n')) {
+	for (const line of content.split('\n')) {
 		const tokens = line.trim().split(/\s+/);
 		const commentIndex = tokens.findIndex((token) => token.startsWith('#'));
 		const [pattern, ...owners] = commentIndex === -1 ? tokens : tokens.slice(0, commentIndex);
@@ -131,14 +126,13 @@ const newCodeOwner = existsSync(join(cwd, codeOwnersPath)) ? null : readReposito
 const codeOwnerUsers = newCodeOwner === null ? readCodeOwnerUsers() : [newCodeOwner];
 
 const createSectionedContent = (outputName, template) => {
-	const filepath = join(cwd, outputName);
+	const existing = readFile(join(cwd, outputName));
 	const section = `${START_MARKER}\n${template}${END_MARKER}`;
 
-	if (existsSync(filepath) === false) {
+	if (existing === null) {
 		return `${section}\n`;
 	}
 
-	const existing = readFileSync(filepath, 'utf-8');
 	const startIndex = existing.indexOf(START_MARKER);
 
 	if (startIndex === -1) {
@@ -187,6 +181,8 @@ const appendWithLines = (content, entries) => {
 	return `${content}${withLine}${valueLines}`;
 };
 
+const createYamlListLines = (values) => values.map((value) => `      - ${formatYamlValue(value)}\n`).join('');
+
 const applyWorkflowValues = (outputName, template, values) => {
 	const { push = {}, with: withValues } = values;
 	let content = template;
@@ -196,7 +192,7 @@ const applyWorkflowValues = (outputName, template, values) => {
 	}
 
 	for (const [key, patterns] of Object.entries(push)) {
-		const patternLines = patterns.map((value) => `      - ${formatYamlValue(value)}\n`).join('');
+		const patternLines = createYamlListLines(patterns);
 		content = replaceOrFail(
 			content,
 			branchesListPattern,
@@ -209,13 +205,12 @@ const applyWorkflowValues = (outputName, template, values) => {
 };
 
 const warnUnlistedCallerValues = (outputName, content, hasWithValues) => {
-	const filepath = join(cwd, outputName);
+	const existing = readFile(join(cwd, outputName));
 
-	if (existsSync(filepath) === false) {
+	if (existing === null) {
 		return;
 	}
 
-	const existing = readFileSync(filepath, 'utf-8');
 	const contentWithLines = new Set(readWithLines(content));
 	const contentPathsIgnoreLines = new Set(readPathsIgnoreLines(content));
 
@@ -267,21 +262,20 @@ const findManifestDirectoriesByWalk = () => {
 };
 
 const findManifestDirectories = () => {
-	const trackedFiles = spawnSync('git', ['ls-files', '-z'], { cwd, encoding: 'utf-8' });
+	const trackedManifests = spawnSync('git', ['ls-files', '-z', '--', ':(glob)**/package.json'], {
+		cwd,
+		encoding: 'utf-8',
+	});
 
-	if (trackedFiles.status !== 0) {
+	if (trackedManifests.status !== 0) {
 		return findManifestDirectoriesByWalk();
 	}
 
-	const manifestDirectories = [];
-
-	for (const path of trackedFiles.stdout.split('\0')) {
-		if (basename(path) === 'package.json' && dirname(path) !== '.') {
-			manifestDirectories.push(`/${dirname(path)}`);
-		}
-	}
-
-	return manifestDirectories;
+	return trackedManifests.stdout
+		.split('\0')
+		.map((path) => dirname(path))
+		.filter((directory) => directory !== '.')
+		.map((directory) => `/${directory}`);
 };
 
 const manifestDirectories = findManifestDirectories();
@@ -303,10 +297,7 @@ const createDependabotConfigContent = (outputName, template) => {
 	let content = template;
 
 	if (manifestDirectories.length > 0) {
-		const directoryLines = ['/', ...manifestDirectories]
-			.toSorted(compareStrings)
-			.map((directory) => `      - ${formatYamlValue(directory)}\n`)
-			.join('');
+		const directoryLines = createYamlListLines(['/', ...manifestDirectories].toSorted(compareStrings));
 		content = replaceOrFail(
 			template,
 			'  - package-ecosystem: npm\n    directory: /\n',
@@ -315,10 +306,8 @@ const createDependabotConfigContent = (outputName, template) => {
 		);
 	}
 
-	const assignees = codeOwnerUsers;
-
-	if (assignees.length > 0) {
-		const assigneeLines = assignees.map((assignee) => `      - ${formatYamlValue(assignee)}\n`).join('');
+	if (codeOwnerUsers.length > 0) {
+		const assigneeLines = createYamlListLines(codeOwnerUsers);
 		content = content
 			.split(/(?=^ {2}- package-ecosystem: )/m)
 			.map((entry) =>
@@ -334,27 +323,25 @@ const selfManifestPath = join(fileURLToPath(import.meta.url), '..', '..', 'packa
 const prettierConfigNames = ['prettier.config.js', 'prettier.config.mjs', 'prettier.config.cjs', 'prettier.config.ts'];
 const prettierPackageNames = ['prettier', 'prettier-plugin-organize-imports'];
 
+const hasInstalledDependency = (manifest, packageName) =>
+	Object.hasOwn(manifest.dependencies ?? {}, packageName) || Object.hasOwn(manifest.devDependencies ?? {}, packageName);
+
 const addPrettierDependencies = (manifest) => {
-	const usesSharedConfig = prettierConfigNames.some((name) => {
-		const configPath = join(cwd, name);
-		return existsSync(configPath) && readFileSync(configPath, 'utf-8').includes('@sapphire-sh/utils/prettier');
-	});
+	const usesSharedConfig = prettierConfigNames.some(
+		(name) => readFile(join(cwd, name))?.includes('@sapphire-sh/utils/prettier') === true,
+	);
 
 	if (usesSharedConfig === false) {
 		return manifest;
 	}
 
-	const missingNames = prettierPackageNames.filter(
-		(name) =>
-			Object.hasOwn(manifest.dependencies ?? {}, name) === false &&
-			Object.hasOwn(manifest.devDependencies ?? {}, name) === false,
-	);
+	const missingNames = prettierPackageNames.filter((name) => hasInstalledDependency(manifest, name) === false);
 
 	if (missingNames.length === 0) {
 		return manifest;
 	}
 
-	const { devDependencies: selfDevDependencies } = JSON.parse(readFileSync(selfManifestPath, 'utf-8'));
+	const { devDependencies: selfDevDependencies } = JSON.parse(readFile(selfManifestPath));
 	const devDependencies = { ...manifest.devDependencies };
 
 	for (const name of missingNames) {
@@ -374,14 +361,7 @@ const addPrettierDependencies = (manifest) => {
 const eslintOverridePluginNames = ['eslint-plugin-import', 'eslint-plugin-jsx-a11y', 'eslint-plugin-react'];
 
 const addEslintOverrides = (manifest) => {
-	if (hasDependency('eslint-config-next') === false) {
-		return manifest;
-	}
-
-	if (
-		Object.hasOwn(manifest.dependencies ?? {}, 'eslint') === false &&
-		Object.hasOwn(manifest.devDependencies ?? {}, 'eslint') === false
-	) {
+	if (hasDependency('eslint-config-next') === false || hasInstalledDependency(manifest, 'eslint') === false) {
 		return manifest;
 	}
 
@@ -436,8 +416,9 @@ const collectTemplates = (directory, prefix) => {
 
 for (const [name, values] of Object.entries(workflowValues)) {
 	const callerPath = join(workflowsDir, `${name}.yml`);
+	const template = readFile(join(templatesDir, callerPath));
 
-	if (existsSync(join(templatesDir, callerPath)) === false) {
+	if (template === null) {
 		fail(`${workflowValuesPath} ${name} names no workflow template`);
 	}
 
@@ -447,7 +428,6 @@ for (const [name, values] of Object.entries(workflowValues)) {
 		}
 	}
 
-	const template = readFileSync(join(templatesDir, callerPath), 'utf-8');
 	const templateWithKeys = new Set(readWithLines(template).map((line) => line.trim().split(':')[0]));
 
 	for (const key of Object.keys(values.with ?? {})) {
@@ -456,7 +436,7 @@ for (const [name, values] of Object.entries(workflowValues)) {
 		}
 	}
 
-	const { codeOwnerWithKey, requiresAssets } = workflowRules.get(name) ?? {};
+	const { codeOwnerWithKey, requiredWithKeys = [] } = workflowRules.get(name) ?? {};
 
 	if (
 		codeOwnerWithKey !== undefined &&
@@ -467,8 +447,10 @@ for (const [name, values] of Object.entries(workflowValues)) {
 		fail(`${workflowValuesPath} ${name}.with.${codeOwnerWithKey} is already set by ${codeOwnerSource}`);
 	}
 
-	if (requiresAssets === true && values.with?.assets === undefined) {
-		fail(`${workflowValuesPath} ${name} has no with.assets`);
+	for (const key of requiredWithKeys) {
+		if (values.with?.[key] === undefined) {
+			fail(`${workflowValuesPath} ${name} has no with.${key}`);
+		}
 	}
 
 	if (values.push === undefined) {
@@ -500,13 +482,12 @@ for (const [name, values] of Object.entries(workflowValues)) {
 }
 
 for (const outputName of sectioned) {
-	const filepath = join(cwd, outputName);
+	const existing = readFile(join(cwd, outputName));
 
-	if (existsSync(filepath) === false) {
+	if (existing === null) {
 		continue;
 	}
 
-	const existing = readFileSync(filepath, 'utf-8');
 	const startCount = existing.split(START_MARKER).length - 1;
 	const endCount = existing.split(END_MARKER).length - 1;
 
@@ -587,7 +568,7 @@ const readExistingWorkflows = () => {
 		.filter((entry) => entry.isFile() && workflowFilePattern.test(entry.name))
 		.map((entry) => join(workflowsDir, entry.name))
 		.filter((path) => obsoleteFiles.has(path) === false)
-		.map((path) => [path, readFileSync(join(cwd, path), 'utf-8')]);
+		.map((path) => [path, readFile(join(cwd, path))]);
 };
 
 // The workflows: list takes glob patterns, so a name is matched literally only with its special characters escaped.
@@ -599,10 +580,7 @@ const addWatchedWorkflows = (template, workflows) => {
 			.filter(([path]) => path !== startupFailureNotifyPath)
 			.map(([path, content]) => readWorkflowName(path, content)),
 	);
-	const watchedLines = [...watchedNames]
-		.toSorted(compareStrings)
-		.map((name) => `      - ${formatYamlValue(escapeGlobPattern(name))}\n`)
-		.join('');
+	const watchedLines = createYamlListLines([...watchedNames].toSorted(compareStrings).map(escapeGlobPattern));
 
 	return replaceOrFail(
 		template,
@@ -633,7 +611,7 @@ for (const relativePath of collectTemplates(templatesDir, '')) {
 		continue;
 	}
 
-	outputs.set(outputName, createContent(outputName, readFileSync(join(templatesDir, relativePath), 'utf-8')));
+	outputs.set(outputName, createContent(outputName, readFile(join(templatesDir, relativePath))));
 }
 
 const writtenWorkflows = [...outputs].filter(([outputName]) => dirname(outputName) === workflowsDir);
