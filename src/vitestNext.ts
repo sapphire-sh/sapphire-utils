@@ -11,6 +11,6 @@ export default mergeConfig(base, {
 	},
 	test: {
 		include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
-		exclude: ['**/node_modules/**', '**/.next/**'],
+		exclude: ['**/node_modules/**'],
 	},
 });

@@ -329,7 +329,7 @@ describe('sapphire-bootstrap', () => {
 		expect(readFileSync(join(project, dependabotConfigPath), 'utf-8')).toBe(dependabotTemplate);
 	});
 
-	it('excludes @sapphire-sh/utils from the npm cooldown', () => {
+	it('ignores the @sapphire-sh packages and ts-loader major updates in the npm entry', () => {
 		const project = createProject();
 
 		runBootstrap(project);
@@ -346,13 +346,6 @@ describe('sapphire-bootstrap', () => {
 				'      dependencies:',
 				'        patterns:',
 				"          - '*'",
-				'        exclude-patterns:',
-				"          - '@sapphire-sh/utils'",
-				"          - '@sapphire-sh/ui'",
-				'    cooldown:',
-				'      exclude:',
-				"        - '@sapphire-sh/utils'",
-				"        - '@sapphire-sh/ui'",
 				'    ignore:',
 				"      - dependency-name: '@sapphire-sh/utils'",
 				"      - dependency-name: '@sapphire-sh/ui'",
@@ -558,7 +551,7 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('writes the CODEOWNERS assignees after the npm cooldown block', () => {
+	it('writes the CODEOWNERS assignees after the npm ignore block', () => {
 		const project = createProject();
 		mkdirSync(join(project, '.github'), { recursive: true });
 		writeFileSync(join(project, codeOwnersPath), '* @example-user\n');
@@ -577,13 +570,6 @@ describe('sapphire-bootstrap', () => {
 				'      dependencies:',
 				'        patterns:',
 				"          - '*'",
-				'        exclude-patterns:',
-				"          - '@sapphire-sh/utils'",
-				"          - '@sapphire-sh/ui'",
-				'    cooldown:',
-				'      exclude:',
-				"        - '@sapphire-sh/utils'",
-				"        - '@sapphire-sh/ui'",
 				'    ignore:',
 				"      - dependency-name: '@sapphire-sh/utils'",
 				"      - dependency-name: '@sapphire-sh/ui'",

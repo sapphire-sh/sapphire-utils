@@ -2,8 +2,10 @@
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
 		"rootDir": "./src",
-		"outDir": "./lib"
+		"outDir": "./lib",
+		"declarationMap": false,
+		"sourceMap": false
 	},
 	"include": ["src"],
-	"exclude": ["dist", "node_modules", "src/**/*.test.ts"]
+	"exclude": ["src/**/*.test.ts"]
 }

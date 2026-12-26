@@ -5,7 +5,7 @@ export default mergeConfig(base, {
 	test: {
 		coverage: {
 			reporter: ['lcov'],
-			exclude: ['src/index.ts', 'src/prettier.ts'],
+			exclude: ['src/browser.ts', 'src/index.ts', 'src/node.ts', 'src/prettier.ts'],
 		},
 	},
 });
