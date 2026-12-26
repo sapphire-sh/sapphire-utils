@@ -82,6 +82,113 @@ describe('createSerialLimiter', () => {
 		await second;
 	});
 
+	it('starts a task within the call once the interval has passed since the last start of its key', async () => {
+		const limiter = createSerialLimiter(1000);
+		const events: string[] = [];
+		const record = (event: string) => async () => {
+			events.push(event);
+		};
+
+		await limiter(record('expired:first'), 'expired');
+		await vi.advanceTimersByTimeAsync(500);
+		await limiter(record('recent:first'), 'recent');
+		await vi.advanceTimersByTimeAsync(500);
+
+		const expired = limiter(record('expired:second'), 'expired');
+		const recent = limiter(record('recent:second'), 'recent');
+		expect(events).toEqual(['expired:first', 'recent:first', 'expired:second']);
+
+		await vi.advanceTimersByTimeAsync(499);
+		expect(events).toEqual(['expired:first', 'recent:first', 'expired:second']);
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(events).toEqual(['expired:first', 'recent:first', 'expired:second', 'recent:second']);
+
+		await expired;
+		await recent;
+	});
+
+	it('starts a task within the call when the previous one outlasted the interval', async () => {
+		const limiter = createSerialLimiter(1000);
+		const events: string[] = [];
+
+		const first = limiter(async () => {
+			events.push('first');
+			await sleep(2000);
+		});
+		await vi.advanceTimersByTimeAsync(2000);
+		await first;
+
+		const second = limiter(async () => {
+			events.push('second');
+		});
+		expect(events).toEqual(['first', 'second']);
+
+		await second;
+	});
+
+	it('makes a task wait for one that is still running after the interval has passed', async () => {
+		const limiter = createSerialLimiter(1000);
+		const events: string[] = [];
+
+		await limiter(async () => {
+			events.push('first');
+		});
+		await vi.advanceTimersByTimeAsync(500);
+		const second = limiter(async () => {
+			events.push('second:start');
+			await sleep(5000);
+			events.push('second:end');
+		});
+		await vi.advanceTimersByTimeAsync(3000);
+
+		const third = limiter(async () => {
+			events.push('third');
+		});
+		await vi.advanceTimersByTimeAsync(2499);
+		expect(events).toEqual(['first', 'second:start']);
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(events).toEqual(['first', 'second:start', 'second:end', 'third']);
+
+		await second;
+		await third;
+	});
+
+	it('finishes a call nested before the first await of a task that starts after the interval has passed', async () => {
+		const limiter = createSerialLimiter(1000);
+		const events: string[] = [];
+
+		await limiter(async () => {
+			events.push('first');
+		});
+		await vi.advanceTimersByTimeAsync(1000);
+
+		void limiter(async () => {
+			events.push('outer:start');
+			await limiter(async () => {
+				events.push('inner');
+			});
+			events.push('outer:end');
+		});
+		await vi.advanceTimersByTimeAsync(1000);
+
+		expect(events).toEqual(['first', 'outer:start', 'inner', 'outer:end']);
+	});
+
+	it('leaves no timer that keeps the process running after a task ends', async () => {
+		vi.useRealTimers();
+		const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+		const limiter = createSerialLimiter(1000);
+
+		await limiter(async () => 'value');
+		await new Promise((resolve) => setImmediate(resolve));
+
+		const timers = setTimeoutSpy.mock.results.map(({ value }) => value);
+		setTimeoutSpy.mockRestore();
+		expect(timers.map((timer) => timer.hasRef())).toEqual([false]);
+	});
+
 	it('runs the next task after the previous one fails', async () => {
 		const limiter = createSerialLimiter(0);
 		const events: string[] = [];
@@ -132,7 +239,8 @@ describe('createSerialLimiter', () => {
 		vi.useRealTimers();
 		setFlagsFromString('--expose-gc');
 		const collectGarbage: () => void = runInNewContext('gc');
-		const limiter = createSerialLimiter(0);
+		// The limiter drops the promise it stores once the interval has passed, so the interval outlasts the collection.
+		const limiter = createSerialLimiter(256);
 		const createResultReference = async () => new WeakRef(await limiter(async () => ({ name: 'result' })));
 
 		const reference = await createResultReference();
