@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,29 +67,25 @@ const templatesDir =
 		: templatesDirectoryOverride;
 const cwd = process.cwd();
 
-const readPackageName = () => {
-	const filepath = join(cwd, 'package.json');
-
-	if (existsSync(filepath) === false) {
-		return null;
-	}
-
-	try {
-		const parsed = JSON.parse(readFileSync(filepath, 'utf-8'));
-		return typeof parsed.name === 'string' ? parsed.name : null;
-	} catch {
-		return null;
-	}
+const fail = (message) => {
+	console.error(`error: ${message}`);
+	process.exit(1);
 };
 
-const readWorkflowValues = () => {
-	const filepath = join(cwd, workflowValuesPath);
+const readJson = (relativePath) => {
+	const filepath = join(cwd, relativePath);
 
 	if (existsSync(filepath) === false) {
-		return {};
+		return null;
 	}
 
-	return JSON.parse(readFileSync(filepath, 'utf-8'));
+	const content = readFileSync(filepath, 'utf-8');
+
+	try {
+		return { content, value: JSON.parse(content) };
+	} catch (error) {
+		return fail(`${relativePath} is not valid JSON: ${error.message}`);
+	}
 };
 
 const codeOwnersPath = join('.github', 'CODEOWNERS');
@@ -137,39 +133,30 @@ const writeOutput = (outputName, content) => {
 	console.log(`wrote ${outputName}`);
 };
 
-const fail = (message) => {
-	console.error(`error: ${message}`);
-	process.exit(1);
-};
-
-const isSelf = readPackageName() === selfPackageName;
-const workflowValues = readWorkflowValues();
+const rootManifest = readJson('package.json');
+const isSelf = rootManifest?.value.name === selfPackageName;
+const workflowValues = readJson(workflowValuesPath)?.value ?? {};
 const newCodeOwner = existsSync(join(cwd, codeOwnersPath)) ? null : readRepositoryOwner();
 const codeOwnerUsers = newCodeOwner === null ? readCodeOwnerUsers() : [newCodeOwner];
 
-const writeSectioned = (outputName, content) => {
+const createSectionedContent = (outputName, template) => {
 	const filepath = join(cwd, outputName);
-	const section = `${START_MARKER}\n${content}${END_MARKER}`;
+	const section = `${START_MARKER}\n${template}${END_MARKER}`;
 
 	if (existsSync(filepath) === false) {
-		writeFileSync(filepath, `${section}\n`);
-		console.log(`wrote ${outputName}`);
-		return;
+		return `${section}\n`;
 	}
 
 	const existing = readFileSync(filepath, 'utf-8');
 	const startIndex = existing.indexOf(START_MARKER);
-	const endIndex = existing.indexOf(END_MARKER);
 
-	if (startIndex !== -1 && endIndex !== -1) {
-		const before = existing.slice(0, startIndex);
-		const after = existing.slice(endIndex + END_MARKER.length);
-		writeFileSync(filepath, `${before}${section}${after}`);
-	} else {
-		writeFileSync(filepath, `${section}\n\n${existing}`);
+	if (startIndex === -1) {
+		return `${section}\n\n${existing}`;
 	}
 
-	console.log(`wrote ${outputName}`);
+	const before = existing.slice(0, startIndex);
+	const after = existing.slice(existing.indexOf(END_MARKER) + END_MARKER.length);
+	return `${before}${section}${after}`;
 };
 
 const replaceOrFail = (content, pattern, replacement, message) => {
@@ -253,7 +240,7 @@ const warnUnlistedCallerValues = (outputName, content, hasWithValues) => {
 	}
 };
 
-const writeWorkflow = (outputName, template) => {
+const createWorkflowContent = (outputName, template) => {
 	const name = basename(outputName, '.yml');
 	const values = workflowValues[name];
 	let content = values === undefined ? template : applyWorkflowValues(outputName, template, values);
@@ -277,7 +264,7 @@ const writeWorkflow = (outputName, template) => {
 
 	warnUnlistedCallerValues(outputName, content, values?.with !== undefined);
 
-	writeOutput(outputName, content);
+	return content;
 };
 
 const findManifestDirectoriesByWalk = () => {
@@ -320,21 +307,19 @@ const findManifestDirectories = () => {
 const manifestDirectories = findManifestDirectories();
 const dependencyFields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 
+const manifests = [
+	rootManifest,
+	...manifestDirectories.map((directory) => readJson(`${directory.slice(1)}/package.json`)),
+]
+	.filter((manifest) => manifest !== null)
+	.map(({ value }) => value);
+
 const hasDependency = (packageName) =>
-	['', ...manifestDirectories].some((directory) => {
-		const filepath = join(cwd, directory, 'package.json');
-
-		if (existsSync(filepath) === false) {
-			return false;
-		}
-
-		const manifest = JSON.parse(readFileSync(filepath, 'utf-8'));
-		return dependencyFields.some((field) => Object.hasOwn(manifest[field] ?? {}, packageName));
-	});
+	manifests.some((manifest) => dependencyFields.some((field) => Object.hasOwn(manifest[field] ?? {}, packageName)));
 
 const compareStrings = (a, b) => (a < b ? -1 : Number(a > b));
 
-const writeDependabotConfig = (outputName, template) => {
+const createDependabotConfigContent = (outputName, template) => {
 	let content = template;
 
 	if (manifestDirectories.length > 0) {
@@ -362,7 +347,7 @@ const writeDependabotConfig = (outputName, template) => {
 			.join('');
 	}
 
-	writeOutput(outputName, content);
+	return content;
 };
 
 const selfManifestPath = join(fileURLToPath(import.meta.url), '..', '..', 'package.json');
@@ -437,24 +422,20 @@ const addEslintOverrides = (manifest) => {
 	return { ...manifest, overrides };
 };
 
-const updateManifest = () => {
-	const filepath = join(cwd, 'package.json');
-
-	if (existsSync(filepath) === false) {
-		return;
+const createUpdatedManifestContent = () => {
+	if (rootManifest === null) {
+		return null;
 	}
 
-	const existing = readFileSync(filepath, 'utf-8');
-	const manifest = JSON.parse(existing);
+	const { content, value: manifest } = rootManifest;
 	const updated = addEslintOverrides(addPrettierDependencies(manifest));
 
 	if (updated === manifest) {
-		return;
+		return null;
 	}
 
-	const indent = /^[ \t]+/m.exec(existing)?.[0] ?? '\t';
-	writeFileSync(filepath, `${JSON.stringify(updated, null, indent)}\n`);
-	console.log('wrote package.json');
+	const indent = /^[ \t]+/m.exec(content)?.[0] ?? '\t';
+	return `${JSON.stringify(updated, null, indent)}\n`;
 };
 
 const collectTemplates = (directory, prefix) => {
@@ -502,7 +483,8 @@ for (const [name, values] of Object.entries(workflowValues)) {
 		Object.hasOwn(values.with ?? {}, codeOwnerWithKey) &&
 		codeOwnerUsers.length > 0
 	) {
-		fail(`${workflowValuesPath} ${name}.with.${codeOwnerWithKey} is already set by ${codeOwnersPath}`);
+		const codeOwnerSource = newCodeOwner === null ? codeOwnersPath : 'the owner of the origin remote';
+		fail(`${workflowValuesPath} ${name}.with.${codeOwnerWithKey} is already set by ${codeOwnerSource}`);
 	}
 
 	if (requiresAssets === true && values.with?.assets === undefined) {
@@ -557,11 +539,6 @@ for (const outputName of sectioned) {
 	}
 }
 
-// Written only after sapphire-workflows.json has been checked, so a rejected run leaves no file behind.
-if (newCodeOwner !== null) {
-	writeOutput(codeOwnersPath, `* @${newCodeOwner}\n`);
-}
-
 const shouldSkipWorkflow = (name) => {
 	const { skippedInSelf, requiredFile, requiredDependency, requiresEntry, excludedByFile, excludedByEntry } =
 		workflowRules.get(name) ?? {};
@@ -576,32 +553,46 @@ const shouldSkipWorkflow = (name) => {
 	);
 };
 
+const createContent = (outputName, template) => {
+	if (dirname(outputName) === workflowsDir) {
+		return createWorkflowContent(outputName, template);
+	}
+
+	if (outputName === join('.github', 'dependabot.yml')) {
+		return createDependabotConfigContent(outputName, template);
+	}
+
+	return sectioned.has(outputName) ? createSectionedContent(outputName, template) : template;
+};
+
+// Every content is created before the first write, so a run that fails on one leaves no file changed.
+const outputs = newCodeOwner === null ? [] : [[codeOwnersPath, `* @${newCodeOwner}\n`]];
+
 for (const relativePath of collectTemplates(templatesDir, '')) {
 	const outputName = renameMap.get(relativePath) ?? relativePath;
-	const outputPath = join(cwd, outputName);
+	const workflowName = basename(outputName, '.yml');
 
-	if (dirname(outputName) === workflowsDir && shouldSkipWorkflow(basename(outputName, '.yml'))) {
+	if (dirname(outputName) === workflowsDir && shouldSkipWorkflow(workflowName)) {
 		console.log(`skipped ${outputName}`);
 
-		if (existsSync(outputPath)) {
+		if (existsSync(join(cwd, outputName))) {
 			console.log(`warning: ${outputName} exists in a project that does not take it`);
+		}
+
+		if (Object.hasOwn(workflowValues, workflowName)) {
+			console.log(`warning: ${workflowValuesPath} ${workflowName} is set in a project that does not take it`);
 		}
 
 		continue;
 	}
 
-	if (dirname(outputName) === workflowsDir) {
-		writeWorkflow(outputName, readFileSync(join(templatesDir, relativePath), 'utf-8'));
-	} else if (outputName === join('.github', 'dependabot.yml')) {
-		writeDependabotConfig(outputName, readFileSync(join(templatesDir, relativePath), 'utf-8'));
-	} else if (sectioned.has(outputName)) {
-		const content = readFileSync(join(templatesDir, relativePath), 'utf-8');
-		writeSectioned(outputName, content);
-	} else {
-		mkdirSync(dirname(outputPath), { recursive: true });
-		copyFileSync(join(templatesDir, relativePath), outputPath);
-		console.log(`wrote ${outputName}`);
-	}
+	outputs.push([outputName, createContent(outputName, readFileSync(join(templatesDir, relativePath), 'utf-8'))]);
+}
+
+const updatedManifestContent = createUpdatedManifestContent();
+
+for (const [outputName, content] of outputs) {
+	writeOutput(outputName, content);
 }
 
 for (const relativePath of obsoleteFiles) {
@@ -613,4 +604,6 @@ for (const relativePath of obsoleteFiles) {
 	}
 }
 
-updateManifest();
+if (updatedManifestContent !== null) {
+	writeOutput('package.json', updatedManifestContent);
+}

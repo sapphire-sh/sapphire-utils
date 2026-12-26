@@ -1007,7 +1007,7 @@ describe('sapphire-bootstrap', () => {
 		);
 	});
 
-	it('writes no CODEOWNERS when the workflow configuration is rejected', () => {
+	it("exits with an error naming the origin remote and writes no CODEOWNERS when an entry's with key is already set by its owner", () => {
 		const project = createProjectWithOrigin('https://github.com/example-user/example-repo.git');
 		writeWorkflowValues(project, { 'node-audit-fix': { with: { assignee: 'example-user' } } });
 
@@ -1015,9 +1015,42 @@ describe('sapphire-bootstrap', () => {
 
 		expect(result.status).toBe(1);
 		expect(result.stderr).toBe(
-			`error: ${workflowValuesPath} node-audit-fix.with.assignee is already set by ${codeOwnersPath}\n`,
+			`error: ${workflowValuesPath} node-audit-fix.with.assignee is already set by the owner of the origin remote\n`,
 		);
 		expect(readdirSync(join(project, '.github'), { recursive: true })).toEqual(['sapphire-workflows.json']);
+	});
+
+	it.each(['package.json', workflowValuesPath, join('packages', 'core', 'package.json')])(
+		'exits with an error naming the path and writes no file when %s is not valid JSON',
+		(path) => {
+			const project = createProjectWithOrigin('https://github.com/example-user/example-repo.git');
+			writeFixture(join(project, 'Dockerfile'), 'FROM node\n');
+			writeFixture(join(project, path), '{ "name": }\n');
+			execFileSync('git', ['add', '.'], { cwd: project });
+
+			const result = spawnBootstrap(project);
+
+			expect(result.status).toBe(1);
+			expect(result.stderr.startsWith(`error: ${path} is not valid JSON: `)).toBe(true);
+			expect(readFileSync(join(project, path), 'utf-8')).toBe('{ "name": }\n');
+			expect(
+				execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: project, encoding: 'utf-8' }),
+			).toBe(`A  ${['Dockerfile', path].toSorted((a, b) => (a < b ? -1 : Number(a > b))).join('\nA  ')}\n`);
+		},
+	);
+
+	it('warns about an entry whose workflow the project does not take and writes the other files', () => {
+		const project = createProject();
+		writeWorkflowValues(project, { 'docker-publish': { with: { platforms: 'linux/arm64' } } });
+
+		const output = runBootstrap(project);
+
+		expect(readWarnings(output)).toEqual([
+			`warning: ${workflowValuesPath} docker-publish is set in a project that does not take it`,
+		]);
+		expect(readdirSync(project, { recursive: true, encoding: 'utf-8' }).toSorted()).toEqual(
+			[...readdirSync(emptyProject.project, { recursive: true, encoding: 'utf-8' }), workflowValuesPath].toSorted(),
+		);
 	});
 
 	it('exits with an error when push sets both paths and paths-ignore', () => {
@@ -1395,7 +1428,7 @@ describe('sapphire-bootstrap', () => {
 		expect(readdirSync(project, { recursive: true })).toEqual(['.prettierignore']);
 	});
 
-	it('exits with an error when the docker-publish template has no push branches list for the push values', () => {
+	it('exits with an error and writes no file when the docker-publish template has no push branches list for the push values', () => {
 		const templatesDirectory = copyTemplates(dockerPublishWorkflowPath, (content) =>
 			content.replace('    branches:\n      - main\n', ''),
 		);
@@ -1408,6 +1441,9 @@ describe('sapphire-bootstrap', () => {
 		expect(result.status).toBe(1);
 		expect(result.stderr).toBe(
 			`error: ${dockerPublishWorkflowPath} template has no push branches list for push.paths-ignore\n`,
+		);
+		expect(readdirSync(project, { recursive: true }).toSorted((a, b) => (a < b ? -1 : Number(a > b)))).toEqual(
+			['.github', workflowValuesPath, 'Dockerfile'].toSorted((a, b) => (a < b ? -1 : Number(a > b))),
 		);
 	});
 
