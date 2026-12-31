@@ -50,6 +50,11 @@
 			"require": "./lib/cjs/node.js",
 			"types": "./lib/node.d.ts"
 		},
+		"./timing": {
+			"import": "./lib/timing.js",
+			"require": "./lib/cjs/timing.js",
+			"types": "./lib/timing.d.ts"
+		},
 		"./tsconfig": "./tsconfig.json",
 		"./tsconfig.json": "./tsconfig.json",
 		"./tsconfig.cjs": "./tsconfig.cjs.json",
