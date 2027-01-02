@@ -1,24 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { fetchWithRetry } from './http.js';
-
-// fetch hands back the global ReadableStream, which Readable.fromWeb does not accept,
-// so the body is drained through its reader instead.
-const readChunks = async function* (body: NonNullable<Response['body']>): AsyncGenerator<Uint8Array> {
-	const reader = body.getReader();
-	try {
-		for (;;) {
-			const result = await reader.read();
-			if (result.done) {
-				return;
-			}
-			yield result.value;
-		}
-	} finally {
-		reader.releaseLock();
-	}
-};
+import { cancelBody, fetchWithRetry } from './http.js';
 
 export const download = async (
 	url: string,
@@ -31,11 +13,13 @@ export const download = async (
 		throw new Error(`Response body is empty: ${url}`);
 	}
 
-	const partialPath = `${filePath}.part`;
+	const partialPath = `${filePath}.${randomUUID()}.part`;
 	try {
-		await pipeline(Readable.from(readChunks(resp.body)), fs.createWriteStream(partialPath));
+		// Reads the next chunk only once the last one is written, so a failed write leaves no read holding the body's lock.
+		await fs.promises.writeFile(partialPath, resp.body);
 		await fs.promises.rename(partialPath, filePath);
 	} catch (error) {
+		await cancelBody(resp);
 		await fs.promises.rm(partialPath, { force: true });
 		throw error;
 	}

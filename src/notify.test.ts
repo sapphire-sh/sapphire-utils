@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createOpenResponse } from '../test/helpers';
 import { logger } from './logger';
 import { notifyMattermost, notifySlack, pingHealthchecks } from './notify';
 import { sleep } from './sleep';
@@ -125,6 +126,51 @@ describe('notifyMattermost', () => {
 	});
 });
 
+describe.each([
+	{
+		name: 'notifySlack',
+		send: async () => notifySlack(mockUrl, 'hello'),
+		failure: 'Slack webhook failed: HTTP 500',
+	},
+	{
+		name: 'notifyMattermost',
+		send: async () => notifyMattermost('https://mattermost.example.com', 'mytoken', 'abc123', 'hello'),
+		failure: 'Mattermost post failed: HTTP 500',
+	},
+])('$name response body', ({ send, failure }) => {
+	it('is cancelled when the response is ok', async () => {
+		const onCancel = vi.fn();
+		vi.mocked(fetch).mockResolvedValue(createOpenResponse(onCancel));
+
+		await send();
+
+		expect(onCancel).toHaveBeenCalledTimes(1);
+	});
+
+	it('is cancelled when the response is not ok', async () => {
+		const onCancel = vi.fn();
+		vi.mocked(fetch).mockResolvedValue(createOpenResponse(onCancel, { status: 500 }));
+
+		await expect(send()).rejects.toThrow(failure);
+
+		expect(onCancel).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not change the outcome when the cancel fails', async () => {
+		const onCancel = vi.fn(() => {
+			throw new Error('cancel failed');
+		});
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(createOpenResponse(onCancel))
+			.mockResolvedValueOnce(createOpenResponse(onCancel, { status: 500 }));
+
+		await expect(send()).resolves.toBeUndefined();
+		await expect(send()).rejects.toThrow(failure);
+
+		expect(onCancel).toHaveBeenCalledTimes(2);
+	});
+});
+
 describe('pingHealthchecks', () => {
 	const pingUrl = 'https://hc.example.com/ping/abc123';
 
@@ -151,6 +197,31 @@ describe('pingHealthchecks', () => {
 
 		expect(logger.warn).toHaveBeenCalledTimes(1);
 		expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { status: 503 });
+	});
+
+	it('cancels the response body whether or not the response is ok', async () => {
+		const onCancel = vi.fn();
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(createOpenResponse(onCancel))
+			.mockResolvedValueOnce(createOpenResponse(onCancel, { status: 503 }));
+
+		await pingHealthchecks(pingUrl);
+		expect(onCancel).toHaveBeenCalledTimes(1);
+
+		await pingHealthchecks(pingUrl);
+		expect(onCancel).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not warn when cancelling the body of an ok response fails', async () => {
+		const onCancel = vi.fn(() => {
+			throw new Error('cancel failed');
+		});
+		vi.mocked(fetch).mockResolvedValue(createOpenResponse(onCancel));
+
+		await expect(pingHealthchecks(pingUrl)).resolves.toBeUndefined();
+
+		expect(onCancel).toHaveBeenCalledTimes(1);
+		expect(logger.warn).not.toHaveBeenCalled();
 	});
 
 	it('warns without throwing when the request fails', async () => {

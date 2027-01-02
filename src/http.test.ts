@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createOpenResponse } from '../test/helpers';
 import { HttpError, fetchJson, fetchWithRetry } from './http';
 
 const url = 'https://example.test/resource';
@@ -81,13 +82,56 @@ describe('fetchWithRetry', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 	});
 
-	it('waits the exponential backoff when the Retry-After header is a date', async () => {
+	it('cancels the body of every failed response and leaves the returned one readable', async () => {
+		const onCancel = vi.fn();
+		mockFetch()
+			.mockResolvedValueOnce(createOpenResponse(onCancel, { status: 500 }))
+			.mockResolvedValueOnce(createOpenResponse(onCancel, { status: 429 }))
+			.mockResolvedValue(new Response('body', { status: 200 }));
+
+		const response = await fetchWithRetry(url, undefined, fastOptions);
+
+		expect(onCancel).toHaveBeenCalledTimes(2);
+		await expect(response.text()).resolves.toBe('body');
+	});
+
+	it('throws the HttpError when cancelling the body fails', async () => {
+		const onCancel = vi.fn(() => {
+			throw new Error('cancel failed');
+		});
+		mockFetch().mockResolvedValue(createOpenResponse(onCancel, { status: 404, statusText: 'Not Found' }));
+
+		await expect(fetchWithRetry(url, undefined, fastOptions)).rejects.toThrow(new HttpError(404, 'Not Found'));
+		expect(onCancel).toHaveBeenCalledTimes(1);
+	});
+
+	it('waits the default delay and jitter of retry when no delay option is given', async () => {
+		const fetchMock = mockFetch()
+			.mockResolvedValueOnce(new Response(null, { status: 500 }))
+			.mockResolvedValue(new Response('body', { status: 200 }));
+		vi.spyOn(Math, 'random').mockReturnValue(0.5);
+		vi.useFakeTimers();
+
+		const promise = fetchWithRetry(url);
+
+		await vi.advanceTimersByTimeAsync(1024 + 256 - 1);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(promise).resolves.toMatchObject({ status: 200 });
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		['is a date', 'Wed, 21 Oct 2026 07:28:00 GMT'],
+		['is empty', ''],
+	])('waits the exponential backoff when the Retry-After header %s', async (_description, retryAfter) => {
 		const fetchMock = mockFetch()
 			.mockResolvedValueOnce(
 				new Response(null, {
 					status: 429,
 					statusText: 'Too Many Requests',
-					headers: { 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' },
+					headers: { 'retry-after': retryAfter },
 				}),
 			)
 			.mockResolvedValue(new Response('body', { status: 200 }));

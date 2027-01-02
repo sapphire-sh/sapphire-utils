@@ -1,7 +1,6 @@
+import { cancelBody } from './http.js';
 import { logger } from './logger.js';
-import { postSlackWebhook } from './slackWebhook.js';
-
-const MATTERMOST_TIMEOUT_MS = 4096;
+import { NOTIFY_TIMEOUT_MS, postSlackWebhook } from './slackWebhook.js';
 
 export const notifySlack = async (url: string, text: string): Promise<void> => {
 	logger.debug('[notifySlack] posting to webhook', { textLength: text.length });
@@ -11,12 +10,13 @@ export const notifySlack = async (url: string, text: string): Promise<void> => {
 	});
 };
 
-export const pingHealthchecks = async (url: string, timeoutMs = 4096): Promise<void> => {
+export const pingHealthchecks = async (url: string, timeoutMs = NOTIFY_TIMEOUT_MS): Promise<void> => {
 	try {
 		const resp = await fetch(url, {
 			method: 'GET',
 			signal: AbortSignal.timeout(timeoutMs),
 		});
+		await cancelBody(resp);
 		if (!resp.ok) {
 			logger.warn('[pingHealthchecks] ping failed', { status: resp.status });
 		}
@@ -39,8 +39,9 @@ export const notifyMattermost = async (
 			'Content-Type': 'application/json',
 		},
 		body: JSON.stringify({ channel_id: channelId, message }),
-		signal: AbortSignal.timeout(MATTERMOST_TIMEOUT_MS),
+		signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
 	});
+	await cancelBody(resp);
 	logger.debug('[notifyMattermost] response received', { status: resp.status });
 	if (!resp.ok) {
 		throw new Error(`Mattermost post failed: HTTP ${resp.status}`);

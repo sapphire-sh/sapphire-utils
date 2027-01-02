@@ -21,6 +21,10 @@ export const runWithoutProcess = async <T>(run: () => T | Promise<T>): Promise<T
 	}
 };
 
+// The body never ends on its own, so only a cancel finishes it. An error thrown by onCancel makes that cancel fail.
+export const createOpenResponse = (onCancel: () => void, init?: ResponseInit): Response =>
+	new Response(new ReadableStream({ cancel: onCancel }), init);
+
 // Creates one directory for the enclosing suite and returns a function that resolves a name in it.
 export const setupTemporaryDirectory = (): ((name: string) => string) => {
 	let directory = '';
