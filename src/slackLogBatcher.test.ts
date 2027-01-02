@@ -162,6 +162,100 @@ describe('createSlackLogBatcher', () => {
 		]);
 	});
 
+	it('sends lines from several flushes during a send as one message', async () => {
+		const { promise, resolve } = Promise.withResolvers<undefined>();
+		vi.mocked(postSlackWebhook).mockReturnValueOnce(promise);
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
+
+		batcher.enqueue('first');
+		await vi.advanceTimersByTimeAsync(1000);
+		for (const line of ['second', 'third', 'fourth']) {
+			batcher.enqueue(line);
+			await vi.advanceTimersByTimeAsync(1000);
+		}
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([[webhookUrl, 'first']]);
+
+		resolve(undefined);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([
+			[webhookUrl, 'first'],
+			[webhookUrl, 'second\nthird\nfourth'],
+		]);
+	});
+
+	it('splits lines from several flushes during a send by the chunk limit', async () => {
+		const { promise, resolve } = Promise.withResolvers<undefined>();
+		vi.mocked(postSlackWebhook).mockReturnValueOnce(promise);
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000, maxChunkLength: 5 });
+
+		batcher.enqueue('first');
+		await vi.advanceTimersByTimeAsync(1000);
+		for (const line of ['ab', 'cd', 'ef']) {
+			batcher.enqueue(line);
+			await vi.advanceTimersByTimeAsync(1000);
+		}
+
+		resolve(undefined);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([
+			[webhookUrl, 'first'],
+			[webhookUrl, 'ab\ncd'],
+			[webhookUrl, 'ef'],
+		]);
+	});
+
+	it('keeps every waiting flush pending until the message with its lines is sent', async () => {
+		const first = Promise.withResolvers<undefined>();
+		const second = Promise.withResolvers<undefined>();
+		vi.mocked(postSlackWebhook).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
+		const onFlushed = vi.fn();
+		const flushLine = async (line: string) => {
+			batcher.enqueue(line);
+			await batcher.flush();
+			onFlushed(line);
+		};
+
+		const flushing = Promise.all(['first', 'second', 'third'].map(flushLine));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(postSlackWebhook).mock.calls).toEqual([[webhookUrl, 'first\nsecond\nthird']]);
+		expect(onFlushed).not.toHaveBeenCalled();
+
+		const waiting = Promise.all(['fourth', 'fifth'].map(flushLine));
+		first.resolve(undefined);
+		await flushing;
+		await vi.advanceTimersByTimeAsync(0);
+		expect(vi.mocked(postSlackWebhook)).toHaveBeenLastCalledWith(webhookUrl, 'fourth\nfifth');
+		expect(onFlushed.mock.calls).toEqual([['first'], ['second'], ['third']]);
+
+		second.resolve(undefined);
+		await waiting;
+		expect(onFlushed.mock.calls).toEqual([['first'], ['second'], ['third'], ['fourth'], ['fifth']]);
+		expect(postSlackWebhook).toHaveBeenCalledTimes(2);
+	});
+
+	it('waits a full interval for a line queued after a waiting flush took the earlier lines', async () => {
+		const { promise, resolve } = Promise.withResolvers<undefined>();
+		vi.mocked(postSlackWebhook).mockReturnValueOnce(promise);
+		const batcher = createSlackLogBatcher({ webhookUrl, flushIntervalMs: 1000 });
+
+		batcher.enqueue('first');
+		await vi.advanceTimersByTimeAsync(1000);
+		const flushing = batcher.flush();
+		batcher.enqueue('second');
+		await vi.advanceTimersByTimeAsync(500);
+		resolve(undefined);
+		await flushing;
+		expect(postSlackWebhook).toHaveBeenLastCalledWith(webhookUrl, 'second');
+
+		batcher.enqueue('third');
+		await vi.advanceTimersByTimeAsync(999);
+		expect(postSlackWebhook).toHaveBeenCalledTimes(2);
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(postSlackWebhook).toHaveBeenLastCalledWith(webhookUrl, 'third');
+	});
+
 	it('writes the failure to the console instead of throwing when a send fails', async () => {
 		const error = new Error('webhook down');
 		vi.mocked(postSlackWebhook).mockRejectedValueOnce(error);

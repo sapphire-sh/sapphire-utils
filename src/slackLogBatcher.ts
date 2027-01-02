@@ -39,9 +39,20 @@ export const createSlackLogBatcher = (options: SlackLogBatcherOptions): SlackLog
 	let queue: string[] = [];
 	let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
 	let sending: Promise<void> = Promise.resolve();
+	// The send that has not taken its lines yet, shared by every flush called until it does.
+	let waiting: Promise<void> | null = null;
 
-	const sendAfter = async (previous: Promise<void>, lines: string[]): Promise<void> => {
+	const sendQueuedAfter = async (previous: Promise<void>): Promise<void> => {
 		await previous;
+		waiting = null;
+
+		// Lines queued while the previous send ran are taken here, so the timer they started has nothing left to send.
+		if (timer !== null) {
+			globalThis.clearTimeout(timer);
+			timer = null;
+		}
+		const lines = queue;
+		queue = [];
 
 		for (const chunk of chunkLines(lines, maxChunkLength)) {
 			try {
@@ -54,16 +65,9 @@ export const createSlackLogBatcher = (options: SlackLogBatcherOptions): SlackLog
 	};
 
 	const flush = async (): Promise<void> => {
-		if (timer !== null) {
-			globalThis.clearTimeout(timer);
-			timer = null;
-		}
-
-		const lines = queue;
-		queue = [];
-
-		sending = sendAfter(sending, lines);
-		await sending;
+		waiting ??= sendQueuedAfter(sending);
+		sending = waiting;
+		await waiting;
 	};
 
 	const enqueue = (line: string) => {
