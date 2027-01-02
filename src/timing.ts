@@ -4,6 +4,7 @@ const DEFAULT_SLOW_REQUEST_MS = 2048;
 const DEFAULT_SLOW_STATEMENT_MS = 1024;
 const MAX_STATEMENTS = 32;
 const MAX_SQL_LENGTH = 512;
+const MAX_PAGE_TRACES = 1024;
 
 export type RequestKind = 'page render' | 'route handler';
 
@@ -32,6 +33,7 @@ export interface TimingSpan {
 	readonly startTime: [number, number];
 	readonly endTime: [number, number];
 	readonly attributes: Readonly<Record<string, unknown>>;
+	spanContext: () => { traceId: string };
 }
 
 export interface TimingSpanProcessor {
@@ -124,15 +126,50 @@ export const observeSqliteStatements = (database: SqliteDatabase, slowStatementM
 export const createTimingSpanProcessor = (options: TimingSpanProcessorOptions): TimingSpanProcessor => {
 	const { slowRequestMs = DEFAULT_SLOW_REQUEST_MS, onRequest, onSlowRequest } = options;
 
+	// How far the page of each trace got: its component tree was built, or its own span was passed on as a request.
+	const pageTraces = new Map<string, 'built' | 'passed'>();
+
+	const trackPage = (traceId: string, state: 'built' | 'passed'): void => {
+		pageTraces.set(traceId, state);
+		// A span that ends after its request adds a trace that no later span removes.
+		if (pageTraces.size > MAX_PAGE_TRACES) {
+			const [oldestTraceId] = pageTraces.keys();
+			pageTraces.delete(oldestTraceId);
+		}
+	};
+
+	// Next.js answers a client navigation with the RSC payload alone and creates no getBodyResult span for it,
+	// so the span of the whole request stands for the page render.
+	const classifySpan = (span: TimingSpan): RequestKind | undefined => {
+		const { attributes } = span;
+		const { traceId } = span.spanContext();
+		const spanType = attributes['next.span_type'];
+
+		if (spanType === 'NextNodeServer.createComponentTree' && !pageTraces.has(traceId)) {
+			trackPage(traceId, 'built');
+		} else if (spanType === 'AppRender.getBodyResult') {
+			trackPage(traceId, 'passed');
+		} else if (spanType === 'BaseServer.handleRequest') {
+			const isBuilt = pageTraces.get(traceId) === 'built';
+			pageTraces.delete(traceId);
+			if (isBuilt && attributes['next.rsc'] === true && attributes['http.status_code'] !== 404) {
+				return 'page render';
+			}
+		}
+
+		return requestKinds.get(spanType);
+	};
+
 	return {
 		forceFlush: async () => {},
 		onStart: () => {},
-		onEnd: ({ name, startTime, endTime, attributes }) => {
-			const kind = requestKinds.get(attributes['next.span_type']);
+		onEnd: (span) => {
+			const kind = classifySpan(span);
 			if (kind === undefined) {
 				return;
 			}
 
+			const { name, startTime, endTime, attributes } = span;
 			const route = attributes['next.route'];
 			const request: TimedRequest = {
 				kind,

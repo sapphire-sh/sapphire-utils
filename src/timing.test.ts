@@ -13,7 +13,31 @@ const createSpan = (
 	startMs: number,
 	endMs: number,
 	attributes: Record<string, unknown> = { 'next.span_type': 'AppRender.getBodyResult', 'next.route': '/items/[id]' },
-): TimingSpan => ({ name: 'span name', startTime: toHrTime(startMs), endTime: toHrTime(endMs), attributes });
+	traceId = 'trace',
+): TimingSpan => ({
+	name: 'span name',
+	startTime: toHrTime(startMs),
+	endTime: toHrTime(endMs),
+	attributes,
+	spanContext: () => ({ traceId }),
+});
+
+const createComponentTreeSpan = (traceId?: string) =>
+	createSpan(0, 1, { 'next.span_type': 'NextNodeServer.createComponentTree' }, traceId);
+
+const createRscRequestSpan = (endMs: number, attributes: Record<string, unknown> = {}, traceId?: string) =>
+	createSpan(
+		0,
+		endMs,
+		{
+			'next.span_type': 'BaseServer.handleRequest',
+			'next.rsc': true,
+			'next.route': '/items/[id]',
+			'http.status_code': 200,
+			...attributes,
+		},
+		traceId,
+	);
 
 const createRequest = (startMs: number, endMs: number): TimedRequest => ({
 	kind: 'page render',
@@ -73,6 +97,79 @@ describe('createTimingSpanProcessor', () => {
 			expect(onSlowRequest.mock.calls).toEqual([[createRequest(0, 5000), []]]);
 		},
 	);
+
+	it('passes an RSC request that built a component tree once as a page render', () => {
+		const onRequest = vi.fn();
+		const onSlowRequest = vi.fn();
+		const processor = createTimingSpanProcessor({ onRequest, onSlowRequest });
+
+		processor.onEnd(createComponentTreeSpan('fast'));
+		processor.onEnd(createComponentTreeSpan('slow'));
+		processor.onEnd(createComponentTreeSpan('slow'));
+		processor.onEnd(createRscRequestSpan(2047, {}, 'fast'));
+		processor.onEnd(createRscRequestSpan(2048, {}, 'slow'));
+		processor.onEnd(createRscRequestSpan(5000, {}, 'slow'));
+
+		expect(onRequest.mock.calls).toEqual([[createRequest(0, 2047)], [createRequest(0, 2048)]]);
+		expect(onSlowRequest.mock.calls).toEqual([[createRequest(0, 2048), []]]);
+	});
+
+	it('ignores an RSC request that built no component tree', () => {
+		const onRequest = vi.fn();
+		const onSlowRequest = vi.fn();
+		const processor = createTimingSpanProcessor({ onRequest, onSlowRequest });
+
+		processor.onEnd(createComponentTreeSpan('built'));
+		processor.onEnd(createRscRequestSpan(5000, {}, 'not built'));
+		processor.onEnd(createRscRequestSpan(3000, {}, 'built'));
+
+		expect(onRequest.mock.calls).toEqual([[createRequest(0, 3000)]]);
+		expect(onSlowRequest.mock.calls).toEqual([[createRequest(0, 3000), []]]);
+	});
+
+	it.each([
+		['is not an RSC request', { 'next.rsc': false }],
+		['ends with a 404', { 'http.status_code': 404 }],
+	])('ignores a request that built a component tree and %s', (_reason, attributes) => {
+		const onRequest = vi.fn();
+		const onSlowRequest = vi.fn();
+		const processor = createTimingSpanProcessor({ onRequest, onSlowRequest });
+
+		processor.onEnd(createComponentTreeSpan('ignored'));
+		processor.onEnd(createRscRequestSpan(5000, attributes, 'ignored'));
+		processor.onEnd(createComponentTreeSpan('passed'));
+		processor.onEnd(createRscRequestSpan(3000, {}, 'passed'));
+
+		expect(onRequest.mock.calls).toEqual([[createRequest(0, 3000)]]);
+		expect(onSlowRequest.mock.calls).toEqual([[createRequest(0, 3000), []]]);
+	});
+
+	it('passes a request with a getBodyResult span once, by that span', () => {
+		const onRequest = vi.fn();
+		const onSlowRequest = vi.fn();
+		const processor = createTimingSpanProcessor({ onRequest, onSlowRequest });
+
+		processor.onEnd(createComponentTreeSpan());
+		processor.onEnd(createSpan(0, 3000));
+		processor.onEnd(createComponentTreeSpan());
+		processor.onEnd(createRscRequestSpan(5000));
+
+		expect(onRequest.mock.calls).toEqual([[createRequest(0, 3000)]]);
+		expect(onSlowRequest.mock.calls).toEqual([[createRequest(0, 3000), []]]);
+	});
+
+	it('remembers the component trees of the latest 1024 traces', () => {
+		const onRequest = vi.fn();
+		const processor = createTimingSpanProcessor({ onRequest });
+
+		for (let index = 0; index < 1025; index++) {
+			processor.onEnd(createComponentTreeSpan(`trace ${index}`));
+		}
+		processor.onEnd(createRscRequestSpan(1000, {}, 'trace 0'));
+		processor.onEnd(createRscRequestSpan(2000, {}, 'trace 1'));
+
+		expect(onRequest.mock.calls).toEqual([[createRequest(0, 2000)]]);
+	});
 
 	it('names the request after the span when the span has no route', () => {
 		const onRequest = vi.fn();
