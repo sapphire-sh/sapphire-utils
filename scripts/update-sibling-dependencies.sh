@@ -33,34 +33,79 @@ run_bootstrap() {
   (cd "$1" && npm run bootstrap 2>&1 | tail -1)
 }
 
+# Prints whether the project has a bootstrap script and the version it declares for the package, or nothing when it does not depend on the package.
+read_manifest() {
+  node -e '
+    const [, manifestPath, packageName] = process.argv;
+    const manifest = require(manifestPath);
+    const range = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+      .map((field) => manifest[field]?.[packageName])
+      .find((value) => value !== undefined);
+
+    if (range !== undefined) {
+      console.log(manifest.scripts?.bootstrap !== undefined, range.replace(/^\D+(?=\d)/, ""));
+    }
+  ' "$1" "$PACKAGE"
+}
+
+# package.json.previous stays until every step has succeeded, so the next run can undo a run that was cut off.
+update_project() {
+  local pkg="$1"
+  local dir="$(dirname "$pkg")"
+  local label="${dir#$PARENT_DIR/}"
+
+  if [[ -f "$pkg.previous" ]]; then
+    if $DRY_RUN; then
+      echo "$label: package.json.previous found, a run without --dry-run restores it"
+    else
+      mv "$pkg.previous" "$pkg"
+    fi
+  fi
+
+  local manifest
+  manifest="$(read_manifest "$pkg")" || return
+  [[ -z "$manifest" ]] && return
+
+  local has_bootstrap current
+  read -r has_bootstrap current <<< "$manifest"
+
+  if [[ "$current" == "$LATEST" ]]; then
+    echo "$label: already $LATEST ✓"
+    return
+  fi
+
+  echo "$label: $current → $LATEST"
+  $DRY_RUN && return
+
+  sed -i .previous "s|\"$PACKAGE\": *\"[^\"]*\"|\"$PACKAGE\": \"^$LATEST\"|" "$pkg"
+
+  local failed_step=""
+  if ! install_dependencies "$dir"; then
+    failed_step="npm install"
+  elif $has_bootstrap; then
+    local content_before_bootstrap="$(<"$pkg")"
+
+    if ! run_bootstrap "$dir"; then
+      failed_step="bootstrap"
+    # bootstrap can add dependencies to package.json, so the lockfile is refreshed when it changed the file
+    elif [[ "$(<"$pkg")" != "$content_before_bootstrap" ]] && ! install_dependencies "$dir"; then
+      failed_step="npm install after bootstrap"
+    fi
+  fi
+
+  if [[ -n "$failed_step" ]]; then
+    mv "$pkg.previous" "$pkg"
+    echo "$label: $failed_step failed, package.json restored"
+    return
+  fi
+
+  rm "$pkg.previous"
+}
+
 echo "latest $PACKAGE: $LATEST"
 $DRY_RUN && echo "(dry run)"
 echo ""
 
 find "$PARENT_DIR" -maxdepth 3 -name package.json -not -path '*/node_modules/*' -not -path '*/sapphire-utils/*' | while read -r pkg; do
-  dir="$(dirname "$pkg")"
-  label="${dir#$PARENT_DIR/}"
-
-  if grep -q "\"$PACKAGE\"" "$pkg" 2>/dev/null; then
-    current="$(grep -o "\"$PACKAGE\": *\"[^\"]*\"" "$pkg" | head -1 | sed 's/.*"[^0-9]*\([0-9][^"]*\)".*/\1/')"
-
-    if [[ "$current" == "$LATEST" ]]; then
-      echo "$label: already $LATEST ✓"
-    else
-      echo "$label: $current → $LATEST"
-      if ! $DRY_RUN; then
-        sed -i .previous "s|\"$PACKAGE\": *\"[^\"]*\"|\"$PACKAGE\": \"^$LATEST\"|" "$pkg"
-        if install_dependencies "$dir"; then
-          rm "$pkg.previous"
-          # bootstrap can add dependencies to package.json, so the lockfile is refreshed after it
-          if grep -q '"bootstrap"' "$pkg" && ! { run_bootstrap "$dir" && install_dependencies "$dir"; }; then
-            echo "$label: bootstrap failed (manual fix needed)"
-          fi
-        else
-          mv "$pkg.previous" "$pkg"
-          echo "$label: npm install failed, package.json restored"
-        fi
-      fi
-    fi
-  fi
+  update_project "$pkg"
 done
